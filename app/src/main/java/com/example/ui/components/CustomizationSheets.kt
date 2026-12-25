@@ -93,6 +93,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -2017,16 +2019,26 @@ fun AddCollectionSheet(
             Text("IOS 27 & COLOROS 17 THEMES", color = Color.White.copy(alpha = 0.65f), fontFamily = OutfitFont, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
             Spacer(modifier = Modifier.height(10.dp))
 
+            val thumbCtx = LocalContext.current
             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(PresetWallpaper.entries) { preset ->
+                    val thumbRequest = remember(thumbCtx, preset.drawableRes) {
+                        ImageRequest.Builder(thumbCtx)
+                            .data(preset.drawableRes)
+                            .size(220, 360)
+                            .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                            .allowHardware(true)
+                            .crossfade(false)
+                            .build()
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .clickable { onSelectPreset(preset) }
                             .testTag("add_preset_${preset.id}")
                     ) {
-                        Image(
-                            painter = painterResource(preset.drawableRes),
+                        AsyncImage(
+                            model = thumbRequest,
                             contentDescription = preset.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier

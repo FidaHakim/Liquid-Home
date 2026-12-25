@@ -102,16 +102,28 @@ class LockScreenService : Service() {
             stopSelf()
             return
         }
-        registerScreenReceiver()
+        if (LockScreenMirror.isOverlayEnabled(this)) {
+            registerScreenReceiver()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        if (intent?.action == ACTION_STOP || !LockScreenMirror.isOverlayEnabled(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
         registerScreenReceiver()
         return START_STICKY
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            com.example.data.CustomWallpaperStore.trimCaches(clearAll = true)
+            SystemWidgetHost.invalidateCache()
+            NotificationMediaHub.trimCaches(clearIcons = level >= TRIM_MEMORY_BACKGROUND)
+        }
     }
 
     override fun onDestroy() {

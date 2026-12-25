@@ -495,12 +495,8 @@ fun ColorOsWidgetGrid2x2(
     showFrame: Boolean = false,
     isCompactPreview: Boolean = false
 ) {
-    val gridWidgets = (widgets + listOf(
-        LockWidgetType.BATTERY,
-        LockWidgetType.NEXT_ALARM,
-        LockWidgetType.NETWORK,
-        LockWidgetType.CALCULATOR
-    )).distinct().take(4)
+    val gridWidgets = widgets.distinct().take(4)
+    if (gridWidgets.isEmpty()) return
 
     val row1 = gridWidgets.take(2)
     val row2 = gridWidgets.drop(2).take(2)

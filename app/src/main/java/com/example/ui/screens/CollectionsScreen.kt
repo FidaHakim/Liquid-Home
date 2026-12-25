@@ -179,6 +179,7 @@ fun CollectionsScreen(
                 val targetCardH = minOf(maxCardH, targetCardW / 0.49f)
                 HorizontalPager(
                     state = pagerState,
+                    beyondViewportPageCount = 0,
                     contentPadding = PaddingValues(horizontal = sidePad),
                     pageSpacing = 14.dp,
                     modifier = Modifier.fillMaxSize()
@@ -382,7 +383,7 @@ fun CollectionsScreen(
                                     }
                                 },
                                 overlayContent = {
-                                    if (useGrid2x2Card) {
+                                    if (useGrid2x2Card && profile.activeWidgets.isNotEmpty()) {
                                         ColorOsWidgetGrid2x2(
                                             widgets = profile.activeWidgets,
                                             telemetry = state.telemetry,

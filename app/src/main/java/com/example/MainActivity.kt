@@ -43,6 +43,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.Coil
+import com.example.data.CustomWallpaperStore
 import com.example.model.ActiveSheet
 import com.example.model.AppScreen
 import com.example.system.LockScreenService
@@ -71,10 +73,14 @@ class MainActivity : ComponentActivity() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     unlockController.stopSilentFingerprintListener()
+                    SystemWidgetHost.stopListening(this@MainActivity)
+                    vm.setTelemetryActive(false)
                     wasLockedThisSession = true
                     sawDeviceLocked = false
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    vm.setTelemetryActive(true)
+                    SystemWidgetHost.startListening(this@MainActivity)
                     if (unlockController.isDeviceLocked) {
                         sawDeviceLocked = true
                         wasLockedThisSession = true
@@ -365,10 +371,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        vm.setTelemetryActive(true)
-        window.decorView.post {
-            if (!isFinishing && !isDestroyed) {
-                SystemWidgetHost.startListening(this)
+        val isScreenAwake = getSystemService(PowerManager::class.java)?.isInteractive != false
+        if (isScreenAwake) {
+            vm.setTelemetryActive(true)
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) {
+                    SystemWidgetHost.startListening(this)
+                }
             }
         }
     }
@@ -376,7 +385,22 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         SystemWidgetHost.stopListening(this)
         vm.setTelemetryActive(false)
+        CustomWallpaperStore.trimCaches(clearAll = false)
         super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            CustomWallpaperStore.trimCaches(clearAll = true)
+            SystemWidgetHost.invalidateCache()
+            NotificationMediaHub.trimCaches(clearIcons = false)
+            runCatching { Coil.imageLoader(this).memoryCache?.clear() }
+        }
+        if (level >= TRIM_MEMORY_BACKGROUND) {
+            NotificationMediaHub.trimCaches(clearIcons = true)
+        }
     }
 
     override fun onResume() {

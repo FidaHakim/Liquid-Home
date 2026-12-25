@@ -63,6 +63,7 @@ object LockScreenMirror {
     private const val KEY_ACTIVE_INDEX = "full_active_index"
     private const val KEY_MIGRATED_IOS27_CIRCLES_V1 = "migrated_ios27_circular_widgets_v1"
     private const val KEY_MIGRATED_IOS27_TALL_GLASS_V1 = "migrated_ios27_tall_glass_clock_v1"
+    private const val KEY_MIGRATED_CLEAN_DEFAULTS_V1 = "migrated_clean_defaults_no_depth_no_widgets_v1"
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -139,7 +140,7 @@ object LockScreenMirror {
         }
 
         val clockMigrated = runCatching { sp.getBoolean(KEY_MIGRATED_IOS27_TALL_GLASS_V1, false) }.getOrDefault(false)
-        val finalState = if (clockMigrated) {
+        val afterClock = if (clockMigrated) {
             afterCircles
         } else {
             didMigrate = true
@@ -153,12 +154,27 @@ object LockScreenMirror {
                         fontWeightFraction = 0.34f,
                         glassOpacity = 0.42f,
                         clockStretchY = 2.28f,
-                        depthEffectEnabled = true,
+                        depthEffectEnabled = false,
                         depthMaskUri = if (p.preset.supportsDepthCurve) null else p.depthMaskUri
                     )
                 }
             }
             afterCircles.copy(profiles = unifiedProfiles)
+        }
+
+        val cleanMigrated = runCatching { sp.getBoolean(KEY_MIGRATED_CLEAN_DEFAULTS_V1, false) }.getOrDefault(false)
+        val finalState = if (cleanMigrated) {
+            afterClock
+        } else {
+            didMigrate = true
+            afterClock.copy(
+                profiles = afterClock.profiles.map { p ->
+                    p.copy(
+                        depthEffectEnabled = false,
+                        activeWidgets = emptyList()
+                    )
+                }
+            )
         }
 
         if (didMigrate) {
@@ -174,6 +190,7 @@ object LockScreenMirror {
                     sp.edit()
                         .putBoolean(KEY_MIGRATED_IOS27_CIRCLES_V1, true)
                         .putBoolean(KEY_MIGRATED_IOS27_TALL_GLASS_V1, true)
+                        .putBoolean(KEY_MIGRATED_CLEAN_DEFAULTS_V1, true)
                         .commit()
                 }
             }
@@ -312,7 +329,7 @@ internal fun decodeSingleProfile(obj: JSONObject): LockScreenProfile {
         widgetOffsetYFraction = obj.optDouble("widgetOffsetYFraction", 0.0).safeFiniteFloat(0f, -0.68f, 0.16f),
         useSplitWidgetGrid = obj.optBoolean("useSplitWidgetGrid", false),
         clockTiltDegrees = obj.optDouble("clockTiltDegrees", 0.0).safeFiniteFloat(0f, -20f, 20f),
-        depthEffectEnabled = obj.optBoolean("depthEffectEnabled", true),
+        depthEffectEnabled = obj.optBoolean("depthEffectEnabled", false),
         backdropTone = BackdropTone.fromId(obj.optString("backdropTone")),
         focusMode = FocusMode.fromId(obj.optString("focusMode")),
         leftShortcut = ShortcutAction.fromId(obj.optString("leftShortcut", "flashlight")),

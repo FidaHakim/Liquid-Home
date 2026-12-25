@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -130,11 +131,16 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun warmUpPresetDepthMasks() {
+        val snapshot = _uiState.value.profiles
+        val hasPending = snapshot.any { p ->
+            p.depthEffectEnabled && p.depthMaskUri.isNullOrBlank() && p.customPhotoUri.isNullOrBlank() && !p.preset.supportsDepthCurve
+        }
+        if (!hasPending) return
         viewModelScope.launch(Dispatchers.IO) {
             delay(1400L)
-            val snapshot = _uiState.value.profiles
+            val current = _uiState.value.profiles
             var changed = false
-            val updated = snapshot.map { p ->
+            val updated = current.map { p ->
                 if (p.depthEffectEnabled && p.depthMaskUri.isNullOrBlank() && p.customPhotoUri.isNullOrBlank() && !p.preset.supportsDepthCurve) {
                     val uri = DepthMaskGenerator.generateDepthMaskForProfile(appContext, p)
                     if (uri != null) {
@@ -167,16 +173,23 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 combine(
                     appContext.observeSystemTelemetryChanges(),
                     torchCtrl.observeTorchState()
-                ) { _, torchOn ->
-                    val style = _uiState.value.displayedProfile.dateHeaderStyle
+                ) { fullRefresh, torchOn ->
+                    val current = _uiState.value
+                    val style = current.displayedProfile.dateHeaderStyle
+                    val prevTel = current.telemetry
                     appContext.readDeviceTelemetrySnapshot(
                         isTorchOn = torchOn,
                         hasTorch = torchCtrl.hasTorch,
-                        dateStyle = style
+                        dateStyle = style,
+                        includeStorage = fullRefresh || prevTel.totalStorageGb <= 0L,
+                        fallbackFreeStorageGb = prevTel.freeStorageGb,
+                        fallbackTotalStorageGb = prevTel.totalStorageGb
                     )
-                }.flowOn(Dispatchers.IO).collect { snapshot ->
-                    _uiState.update { it.copy(telemetry = snapshot) }
-                }
+                }.flowOn(Dispatchers.IO)
+                    .distinctUntilChanged()
+                    .collect { snapshot ->
+                        _uiState.update { it.copy(telemetry = snapshot) }
+                    }
             }
         } else {
             telemetryJob?.cancel()
@@ -324,15 +337,11 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
             fontWeightFraction = 0.34f,
             glassOpacity = 0.42f,
             clockStretchY = stretchY,
-            depthEffectEnabled = preset.autoDepth || preset.supportsDepthCurve || !customPhotoUri.isNullOrBlank(),
+            depthEffectEnabled = false,
             backdropTone = tone,
             glassAppearanceMode = glassMode,
             clockLayoutMode = clockLayoutMode,
-            activeWidgets = listOf(
-                LockWidgetType.BATTERY,
-                LockWidgetType.NETWORK,
-                LockWidgetType.NEXT_ALARM
-            )
+            activeWidgets = emptyList()
         )
         _uiState.update {
             it.copy(
@@ -342,10 +351,6 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 isClockSelected = true,
                 isCreatingNewProfile = true
             )
-        }
-        val needsBitmapMask = draft.depthEffectEnabled && depthMaskUri.isNullOrBlank() && (!customPhotoUri.isNullOrBlank() || !preset.supportsDepthCurve)
-        if (needsBitmapMask) {
-            detectDepthMaskForDraft(silentIfSuccess = true)
         }
     }
 
@@ -572,18 +577,11 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
             } else {
                 current.secondaryColorArgb
             }
-            val filledWidgets = (current.activeWidgets + listOf(
-                LockWidgetType.BATTERY,
-                LockWidgetType.NEXT_ALARM,
-                LockWidgetType.NETWORK,
-                LockWidgetType.CALCULATOR
-            )).distinct().take(4)
             current.copy(
                 clockLayoutMode = mode,
                 useDoubleColor = true,
                 secondaryColorArgb = companion,
                 useSplitWidgetGrid = true,
-                activeWidgets = filledWidgets,
                 clockOffsetXFraction = 0f,
                 clockOffsetYFraction = 0f,
                 widgetOffsetXFraction = 0f,
@@ -628,11 +626,8 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 depthMaskUri = null,
                 depthShiftY = 0f,
                 colorArgb = preset.defaultClockArgb,
-                depthEffectEnabled = preset.autoDepth || preset.supportsDepthCurve
+                depthEffectEnabled = false
             )
-        }
-        if (preset.autoDepth && !preset.supportsDepthCurve) {
-            detectDepthMaskForDraft(silentIfSuccess = true)
         }
     }
 
@@ -684,20 +679,10 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 customPhotoUri = permanentUri,
                 depthMaskUri = null,
                 depthShiftY = 0f,
-                depthEffectEnabled = true
+                depthEffectEnabled = false
             )
             _uiState.update {
-                it.copy(draftProfile = updatedDraft, isGeneratingDepth = true)
-            }
-            val maskUri = DepthMaskGenerator.generateDepthMaskForProfile(appContext, updatedDraft)
-            _uiState.update { state ->
-                state.copy(
-                    isGeneratingDepth = false,
-                    draftProfile = (state.draftProfile ?: updatedDraft).copy(
-                        depthMaskUri = maskUri,
-                        depthEffectEnabled = maskUri != null
-                    )
-                )
+                it.copy(draftProfile = updatedDraft, isGeneratingDepth = false)
             }
         }
     }
@@ -747,13 +732,14 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
         val newProfile = LockScreenProfile(
             title = preset.title,
             presetId = preset.id,
-            depthEffectEnabled = preset.autoDepth || preset.supportsDepthCurve,
+            depthEffectEnabled = false,
             useSquircleWidgets = preset.defaultSquircleWidgets,
             colorArgb = preset.defaultClockArgb,
             fontStyle = ClockFontStyle.TALL_CONDENSED,
             fontWeightFraction = 0.34f,
             glassOpacity = 0.42f,
             clockStretchY = 2.28f,
+            activeWidgets = emptyList(),
             isAdaptiveColor = preset.family == ThemeFamily.IOS27 || preset == PresetWallpaper.DEPTH_LAKE || preset == PresetWallpaper.DEPTH_MILKYWAY
         )
         val updated = _uiState.value.profiles + newProfile
@@ -768,9 +754,6 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 isClockSelected = true
             )
         }
-        if (newProfile.depthEffectEnabled && !preset.supportsDepthCurve) {
-            detectDepthMaskForDraft(silentIfSuccess = true)
-        }
         persistCurrent()
     }
 
@@ -781,17 +764,17 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 showMessage(appContext.getString(R.string.msg_photo_import_failed))
                 return@launch
             }
-            val tempProfile = LockScreenProfile(
+            val newProfile = LockScreenProfile(
                 title = "Photo",
                 presetId = PresetWallpaper.IOS27_ORBS.id,
                 customPhotoUri = permanentUri,
-                depthEffectEnabled = true,
+                depthMaskUri = null,
+                depthEffectEnabled = false,
                 colorArgb = 0xFFE8EDFF,
                 clockStretchY = 2.05f,
-                useSquircleWidgets = false
+                useSquircleWidgets = false,
+                activeWidgets = emptyList()
             )
-            val maskUri = DepthMaskGenerator.generateDepthMaskForProfile(appContext, tempProfile)
-            val newProfile = tempProfile.copy(depthMaskUri = maskUri, depthEffectEnabled = maskUri != null)
 
             if (_uiState.value.screen == AppScreen.CREATE_THEME) {
                 _uiState.update { state ->

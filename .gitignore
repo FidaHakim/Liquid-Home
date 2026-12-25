@@ -15,5 +15,13 @@
 .cxx
 local.properties
 .env
+.env.local
+!.env.example
+*.apk
+*.aab
+*.ap_
+*.jks
 debug.keystore
 .android-preview/
+.build-outputs/
+.aistudio/

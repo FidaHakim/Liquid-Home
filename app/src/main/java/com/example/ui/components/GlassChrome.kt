@@ -183,7 +183,15 @@ fun Modifier.liquidGlassSurface(
         .onGloballyPositioned { coords ->
             val r = coords.boundsInRoot()
             if (r.width > 1f && r.height > 1f) {
-                myBounds = r
+                val prev = myBounds
+                if (prev == null ||
+                    kotlin.math.abs(prev.left - r.left) > 1f ||
+                    kotlin.math.abs(prev.top - r.top) > 1f ||
+                    kotlin.math.abs(prev.width - r.width) > 1f ||
+                    kotlin.math.abs(prev.height - r.height) > 1f
+                ) {
+                    myBounds = r
+                }
             }
         }
         .clip(shape)
@@ -461,8 +469,9 @@ fun WallpaperWithDepthLayer(
     }
 
     // Real 3D Spatial Scene parallax driven by hardware gravity/accelerometer (ONLY when RESUMED!)
+    // Read offsetState.value strictly inside graphicsLayer so tilt runs in the draw phase with ZERO recompositions!
     val parallaxEnabled = !isCardPreview && profile.spatialParallaxEnabled
-    val parallaxOffset by rememberSpatialParallaxOffset(enabled = parallaxEnabled)
+    val parallaxOffsetState = rememberSpatialParallaxOffset(enabled = parallaxEnabled)
 
     // Provide global Liquid Glass Tone + Clarity across every pill/button/widget/card/sheet inside
     val appearance = remember(profile.glassAppearanceMode, profile.glassClarity, profile.clockColor) {
@@ -473,10 +482,15 @@ fun WallpaperWithDepthLayer(
         )
     }
 
-    // Build ONE softly-blurred, vibrancy-boosted backdrop per wallpaper/tone for real Liquid Glass refraction!
+    // Build ONE softly-blurred, vibrancy-boosted backdrop per wallpaper/tone for real Liquid Glass refraction
+    // (skip on preview cards to save memory & IO while scrolling Collections).
     var refractedImage by remember { mutableStateOf<ImageBitmap?>(null) }
     var rootBounds by remember { mutableStateOf(Rect.Zero) }
-    LaunchedEffect(profile.customPhotoUri, profile.presetId, profile.backdropTone) {
+    LaunchedEffect(profile.customPhotoUri, profile.presetId, profile.backdropTone, isCardPreview) {
+        if (isCardPreview) {
+            refractedImage = null
+            return@LaunchedEffect
+        }
         val bmp = CustomWallpaperStore.getOrBuildRefractedWallpaper(context, profile)
         if (bmp != null && !bmp.isRecycled) {
             refractedImage = bmp.asImageBitmap()
@@ -490,19 +504,21 @@ fun WallpaperWithDepthLayer(
 
     val bgParallaxMod = if (parallaxEnabled) {
         Modifier.graphicsLayer {
+            val offset = parallaxOffsetState.value
             scaleX = 1.07f
             scaleY = 1.07f
-            translationX = -parallaxOffset.x * 10.dp.toPx()
-            translationY = -parallaxOffset.y * 7.dp.toPx()
+            translationX = -offset.x * 10.dp.toPx()
+            translationY = -offset.y * 7.dp.toPx()
         }
     } else Modifier
 
     val clockParallaxMod = if (parallaxEnabled) {
         Modifier.graphicsLayer {
-            translationX = parallaxOffset.x * 10.dp.toPx()
-            translationY = parallaxOffset.y * 7.dp.toPx()
-            rotationY = parallaxOffset.x * 5.2f
-            rotationX = -parallaxOffset.y * 3.8f
+            val offset = parallaxOffsetState.value
+            translationX = offset.x * 10.dp.toPx()
+            translationY = offset.y * 7.dp.toPx()
+            rotationY = offset.x * 5.2f
+            rotationX = -offset.y * 3.8f
             cameraDistance = 16f * density
         }
     } else Modifier
@@ -510,10 +526,11 @@ fun WallpaperWithDepthLayer(
     // Keep foreground subject tightly locked to the background scene (3.5dp cohesive depth pop, ZERO double-edge ghosting!)
     val fgParallaxMod = if (parallaxEnabled) {
         Modifier.graphicsLayer {
+            val offset = parallaxOffsetState.value
             scaleX = 1.072f
             scaleY = 1.072f
-            translationX = -parallaxOffset.x * 6.5.dp.toPx()
-            translationY = -parallaxOffset.y * 4.5.dp.toPx()
+            translationX = -offset.x * 6.5.dp.toPx()
+            translationY = -offset.y * 4.5.dp.toPx()
         }
     } else Modifier
 
@@ -522,7 +539,14 @@ fun WallpaperWithDepthLayer(
             .onGloballyPositioned { coords ->
                 val b = coords.boundsInRoot()
                 if (b.width > 4f && b.height > 4f) {
-                    rootBounds = b
+                    val prev = rootBounds
+                    if (kotlin.math.abs(prev.left - b.left) > 1f ||
+                        kotlin.math.abs(prev.top - b.top) > 1f ||
+                        kotlin.math.abs(prev.width - b.width) > 1f ||
+                        kotlin.math.abs(prev.height - b.height) > 1f
+                    ) {
+                        rootBounds = b
+                    }
                 }
             }
             .clip(RoundedCornerShape(if (isCardPreview) 30.dp else 0.dp))
@@ -546,6 +570,7 @@ fun WallpaperWithDepthLayer(
             profile = profile,
             colorFilter = toneFilter,
             context = context,
+            isCardPreview = isCardPreview,
             contentDescription = stringResource(R.string.cd_wallpaper_bg),
             contentScale = if (profile.wallpaperExtendBlur) ContentScale.Fit else ContentScale.Crop,
             modifier = Modifier
@@ -614,7 +639,19 @@ fun WallpaperWithDepthLayer(
                         null
                     } else {
                         withContext(Dispatchers.IO) {
-                            runCatching { android.graphics.BitmapFactory.decodeFile(activeMaskFile.absolutePath) }.getOrNull()
+                            runCatching {
+                                val path = activeMaskFile.absolutePath
+                                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                android.graphics.BitmapFactory.decodeFile(path, bounds)
+                                var sample = 1
+                                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+                                while (maxSide / sample > 360) sample *= 2
+                                val opts = android.graphics.BitmapFactory.Options().apply {
+                                    inSampleSize = sample
+                                    inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+                                }
+                                android.graphics.BitmapFactory.decodeFile(path, opts)
+                            }.getOrNull()
                         }
                     }
                 }
@@ -673,6 +710,7 @@ fun WallpaperWithDepthLayer(
                             profile = profile,
                             colorFilter = toneFilter,
                             context = context,
+                            isCardPreview = isCardPreview,
                             contentDescription = stringResource(R.string.cd_wallpaper_fg),
                             contentScale = if (profile.wallpaperExtendBlur) ContentScale.Fit else ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -690,6 +728,7 @@ fun WallpaperWithDepthLayer(
                         profile = profile,
                         colorFilter = toneFilter,
                         context = context,
+                        isCardPreview = isCardPreview,
                         contentDescription = stringResource(R.string.cd_wallpaper_fg),
                         contentScale = if (profile.wallpaperExtendBlur) ContentScale.Fit else ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -719,38 +758,43 @@ private fun WallpaperImage(
     profile: LockScreenProfile,
     colorFilter: ColorFilter?,
     context: android.content.Context,
+    isCardPreview: Boolean,
     contentDescription: String,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop
 ) {
-    val fallbackPainter = painterResource(id = profile.preset.drawableRes)
-    if (!profile.customPhotoUri.isNullOrBlank()) {
-        val modelData: Any = remember(profile.customPhotoUri) {
+    val modelData: Any = remember(profile.customPhotoUri, profile.preset.drawableRes) {
+        if (!profile.customPhotoUri.isNullOrBlank()) {
             CustomWallpaperStore.resolveLocalFile(profile.customPhotoUri)
                 ?: runCatching { profile.customPhotoUri.toUri() }.getOrDefault(profile.preset.drawableRes)
+        } else {
+            profile.preset.drawableRes
         }
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(modelData)
-                .crossfade(true)
-                .build(),
-            contentDescription = contentDescription,
-            contentScale = contentScale,
-            colorFilter = colorFilter,
-            placeholder = fallbackPainter,
-            error = fallbackPainter,
-            fallback = fallbackPainter,
-            modifier = modifier
-        )
-    } else {
-        Image(
-            painter = fallbackPainter,
-            contentDescription = contentDescription,
-            contentScale = contentScale,
-            colorFilter = colorFilter,
-            modifier = modifier
-        )
     }
+    val (targetW, targetH) = remember(context, isCardPreview) {
+        if (isCardPreview) {
+            480 to 960
+        } else {
+            val dm = context.resources.displayMetrics
+            dm.widthPixels.coerceIn(720, 1440) to dm.heightPixels.coerceIn(1280, 2560)
+        }
+    }
+    val request = remember(context, modelData, targetW, targetH, isCardPreview) {
+        ImageRequest.Builder(context)
+            .data(modelData)
+            .size(targetW, targetH)
+            .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+            .allowHardware(true)
+            .crossfade(!isCardPreview && !profile.customPhotoUri.isNullOrBlank())
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        colorFilter = colorFilter,
+        modifier = modifier
+    )
 }
 
 @Composable

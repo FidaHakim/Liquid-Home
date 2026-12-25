@@ -59,7 +59,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.model.BackdropTone
 import com.example.model.ClockFontStyle
@@ -928,8 +930,19 @@ private fun GalleryLockPreviewSurface(
             .clip(RoundedCornerShape(18.dp))
             .border(0.75.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
     ) {
+        val previewCtx = LocalContext.current
+        val modelData = spec.customPhotoUri?.takeIf { it.isNotBlank() } ?: spec.preset.drawableRes
+        val previewRequest = remember(previewCtx, modelData) {
+            ImageRequest.Builder(previewCtx)
+                .data(modelData)
+                .size(280, 480)
+                .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                .allowHardware(true)
+                .crossfade(false)
+                .build()
+        }
         AsyncImage(
-            model = spec.customPhotoUri?.takeIf { it.isNotBlank() } ?: spec.preset.drawableRes,
+            model = previewRequest,
             contentDescription = spec.title,
             contentScale = ContentScale.Crop,
             colorFilter = toneFilter,

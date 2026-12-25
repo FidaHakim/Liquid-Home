@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Liquid Glass"
+rootProject.name = "Liquid Home"
 
 include(":app")

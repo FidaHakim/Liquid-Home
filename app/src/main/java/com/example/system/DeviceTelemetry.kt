@@ -87,7 +87,10 @@ fun Context.readFastClockTelemetrySnapshot(
 fun Context.readDeviceTelemetrySnapshot(
     isTorchOn: Boolean,
     hasTorch: Boolean,
-    dateStyle: com.example.model.DateHeaderStyle = com.example.model.DateHeaderStyle.MONTH_DAY_WEEK
+    dateStyle: com.example.model.DateHeaderStyle = com.example.model.DateHeaderStyle.MONTH_DAY_WEEK,
+    includeStorage: Boolean = true,
+    fallbackFreeStorageGb: Long = 0L,
+    fallbackTotalStorageGb: Long = 0L
 ): LiveDeviceTelemetry {
     val now = Calendar.getInstance()
     val dateObj = now.time
@@ -138,10 +141,17 @@ fun Context.readDeviceTelemetrySnapshot(
     val maxVol = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 1).coerceAtLeast(1)
     val volPct = ((curVol * 100f) / maxVol).toInt().coerceIn(0, 100)
 
-    // Storage
-    val statFs = runCatching { StatFs(Environment.getDataDirectory().path) }.getOrNull()
-    val freeGb = statFs?.let { it.availableBytes / (1024L * 1024L * 1024L) } ?: 0L
-    val totalGb = statFs?.let { it.totalBytes / (1024L * 1024L * 1024L) } ?: 0L
+    // Storage (only query StatFs on full refreshes to avoid unnecessary disk syscalls)
+    val freeGb: Long
+    val totalGb: Long
+    if (includeStorage || fallbackTotalStorageGb <= 0L) {
+        val statFs = runCatching { StatFs(Environment.getDataDirectory().path) }.getOrNull()
+        freeGb = statFs?.let { it.availableBytes / (1024L * 1024L * 1024L) } ?: fallbackFreeStorageGb
+        totalGb = statFs?.let { it.totalBytes / (1024L * 1024L * 1024L) } ?: fallbackTotalStorageGb
+    } else {
+        freeGb = fallbackFreeStorageGb
+        totalGb = fallbackTotalStorageGb
+    }
 
     return LiveDeviceTelemetry(
         formattedTime = timeStr,
@@ -218,8 +228,23 @@ fun Context.observeSystemTelemetryChanges(): Flow<Boolean> = callbackFlow {
     // Emit true = full refresh, false = lightweight tick/battery update (saves CPU & battery)
     trySend(true)
     val receiver = object : BroadcastReceiver() {
+        private var lastBatteryPct = -1
+        private var lastCharging: Boolean? = null
+
         override fun onReceive(ctx: Context?, intent: Intent?) {
             val action = intent?.action ?: return
+            if (action == Intent.ACTION_BATTERY_CHANGED) {
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                val pct = if (level >= 0 && scale > 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else -1
+                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+                if (pct == lastBatteryPct && charging == lastCharging) return
+                lastBatteryPct = pct
+                lastCharging = charging
+                trySend(false)
+                return
+            }
             val fullRefresh = action == Intent.ACTION_SCREEN_ON ||
                 action == Intent.ACTION_TIME_CHANGED ||
                 action == Intent.ACTION_TIMEZONE_CHANGED ||
@@ -341,7 +366,7 @@ fun Context.launchSystemSecuritySettings(): Boolean {
 }
 
 fun Context.launcherAliasComponent(): android.content.ComponentName =
-    android.content.ComponentName(packageName, "$packageName.LauncherAlias")
+    android.content.ComponentName(packageName, "com.example.LauncherAlias")
 
 fun Context.isAppHiddenFromLauncher(): Boolean {
     return runCatching {

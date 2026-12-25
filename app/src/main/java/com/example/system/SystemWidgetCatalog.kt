@@ -143,7 +143,7 @@ object SystemWidgetHost {
                 }.getOrElse { pkg.substringAfterLast('.') }.trim().ifBlank { pkg }
 
                 val appIcon = runCatching {
-                    pm.getApplicationIcon(pkg).toSafeImageBitmap(maxPx = 96)
+                    pm.getApplicationIcon(pkg).toSafeImageBitmap(maxPx = 64)
                 }.getOrNull()
 
                 val entries = list.mapNotNull { info ->
@@ -158,7 +158,7 @@ object SystemWidgetHost {
                     val spanH = ceil((minH + 30) / 70.0).toInt().coerceIn(1, 5)
 
                     val preview = runCatching {
-                        info.loadPreviewImage(appCtx, densityDpi)?.toSafeImageBitmap(maxPx = 320)
+                        info.loadPreviewImage(appCtx, densityDpi)?.toSafeImageBitmap(maxPx = 220)
                     }.getOrNull()
 
                     SystemWidgetProviderEntry(

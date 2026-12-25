@@ -627,7 +627,7 @@ fun LockScreenView(
                     )
 
                 // Draggable 2×2 frosted glass widget grid (matches ColorOS split-left photo!)
-                if (useGrid2x2 && (!isCustomizeMode || !isSheetOpen)) {
+                if (useGrid2x2 && profile.activeWidgets.isNotEmpty() && (!isCustomizeMode || !isSheetOpen)) {
                     val defaultGridAlign = if (isLeftSplit) Alignment.TopEnd else Alignment.TopCenter
                     val defaultGridTop = if (isLeftSplit) screenHeight * 0.215f else screenHeight * 0.43f
                     val defaultGridEnd = if (isLeftSplit) 20.dp else 0.dp
@@ -770,11 +770,11 @@ fun LockScreenView(
                                     contentDescription = profile.leftShortcut.label,
                                     isActive = profile.leftShortcut == ShortcutAction.FLASHLIGHT && telemetry.isTorchOn,
                                     onClick = { onTriggerShortcut(profile.leftShortcut) },
-                                    visualSize = 54.dp,
+                                    visualSize = 52.dp,
                                     testTag = "live_shortcut_left"
                                 )
                             } else {
-                                Spacer(modifier = Modifier.size(54.dp))
+                                Spacer(modifier = Modifier.size(52.dp))
                             }
 
                             if (minimizedMediaForCapsule != null || showNotifInCapsule) {
@@ -790,7 +790,7 @@ fun LockScreenView(
                                     onOpenNotifications = { onOpenSheet(ActiveSheet.NOTIFICATIONS) },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(horizontal = 10.dp)
+                                        .padding(horizontal = 8.dp)
                                 )
                             } else {
                                 Spacer(modifier = Modifier.weight(1f))
@@ -802,11 +802,11 @@ fun LockScreenView(
                                     contentDescription = profile.rightShortcut.label,
                                     isActive = profile.rightShortcut == ShortcutAction.FLASHLIGHT && telemetry.isTorchOn,
                                     onClick = { onTriggerShortcut(profile.rightShortcut) },
-                                    visualSize = 54.dp,
+                                    visualSize = 52.dp,
                                     testTag = "live_shortcut_right"
                                 )
                             } else {
-                                Spacer(modifier = Modifier.size(54.dp))
+                                Spacer(modifier = Modifier.size(52.dp))
                             }
                         }
 

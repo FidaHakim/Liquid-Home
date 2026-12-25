@@ -83,7 +83,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.os.PowerManager
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.R
@@ -288,28 +292,31 @@ fun ColorOsMusicCard(
 
             Spacer(modifier = Modifier.width(10.dp))
 
+            // Source music app icon (where the track is actively playing from)
             Box(
                 modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.White.copy(alpha = 0.88f))
-                    .border(0.7.dp, Color.White, RoundedCornerShape(8.dp)),
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.44f), RoundedCornerShape(9.dp))
+                    .clickable(onClick = onOpenApp)
+                    .testTag("music_source_app_icon"),
                 contentAlignment = Alignment.Center
             ) {
                 val appIcon = media.appIcon
                 if (appIcon != null && !appIcon.isRecycled) {
                     Image(
                         bitmap = appIcon.asImageBitmap(),
-                        contentDescription = media.appLabel,
+                        contentDescription = media.appLabel.ifBlank { "Music app" },
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(32.dp)
                     )
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = Color(0xFF1A1525),
-                        modifier = Modifier.size(16.dp)
+                        contentDescription = media.appLabel.ifBlank { "Music app" },
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -390,25 +397,25 @@ fun ColorOsMusicCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly
+            horizontalArrangement = Arrangement.Center
         ) {
-            Spacer(modifier = Modifier.width(36.dp))
             IconButton(onClick = onPrev, modifier = Modifier.testTag("music_prev_button")) {
                 Icon(
                     imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = stringResource(R.string.cd_prev_track),
                     tint = Color.White,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
+            Spacer(modifier = Modifier.width(20.dp))
             Box(
                 modifier = Modifier
-                    .size(50.dp)
+                    .size(52.dp)
                     .liquidGlassSurface(
                         shape = CircleShape,
                         fillOpacity = 0.28f,
                         borderOpacity = 0.84f,
-                        cornerRadiusHint = 25.dp
+                        cornerRadiusHint = 26.dp
                     )
                     .clickable(onClick = onPlayPause)
                     .testTag("music_play_pause_button"),
@@ -421,20 +428,13 @@ fun ColorOsMusicCard(
                     modifier = Modifier.size(30.dp)
                 )
             }
+            Spacer(modifier = Modifier.width(20.dp))
             IconButton(onClick = onNext, modifier = Modifier.testTag("music_next_button")) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = stringResource(R.string.cd_next_track),
                     tint = Color.White,
-                    modifier = Modifier.size(30.dp)
-                )
-            }
-            IconButton(onClick = onOpenOutput, modifier = Modifier.testTag("music_output_button")) {
-                Icon(
-                    imageVector = Icons.Rounded.Cast,
-                    contentDescription = stringResource(R.string.cd_audio_output),
-                    tint = Color.White.copy(alpha = 0.88f),
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
         }
@@ -532,6 +532,10 @@ fun LiquidGlassMiniCapsule(
         ) {
             AnimatedContent(
                 targetState = activeMode,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(CircleShape),
                 transitionSpec = {
                     (fadeIn(tween(180)) + slideInVertically(tween(220)) { if (targetState == MiniCapsuleMode.NOTIFICATION) -it / 2 else it / 2 }) togetherWith
                         (fadeOut(tween(140)) + slideOutVertically(tween(180)) { if (targetState == MiniCapsuleMode.NOTIFICATION) it / 2 else -it / 2 })
@@ -543,27 +547,31 @@ fun LiquidGlassMiniCapsule(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp)
-                            .padding(start = 8.dp, end = 4.dp),
+                            .padding(start = 9.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(CircleShape)
                                 .semantics { contentDescription = expandCd }
-                                .clickable(onClick = onExpandMusic)
-                                .padding(end = 4.dp),
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onExpandMusic
+                                )
+                                .padding(end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            // Concentric CircleShape matches the 27dp capsule endcap (27 - 18 = 9dp exact inset)
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(Color.White.copy(alpha = 0.18f))
-                                    .border(0.7.dp, Color.White.copy(alpha = 0.48f), RoundedCornerShape(11.dp)),
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.48f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                val art = minimizedMedia.albumArt
+                                val art = minimizedMedia.albumArt ?: minimizedMedia.appIcon
                                 if (art != null && !art.isRecycled) {
                                     Image(
                                         bitmap = art.asImageBitmap(),
@@ -608,67 +616,68 @@ fun LiquidGlassMiniCapsule(
                             }
                         }
 
-                        // Compact Play/Pause inside capsule (48dp accessible hit area)
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onPlayPause)
-                                .testTag("mini_capsule_play_pause"),
-                            contentAlignment = Alignment.Center
+                        // Compact right-aligned controls kept well clear of the left icon & title
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(
-                                imageVector = if (minimizedMedia.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = stringResource(R.string.cd_play_pause),
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        // Compact switch-to-notification badge if notification exists, else Next track
-                        if (canSwitch) {
                             Box(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .clickable { onToggleMode(true) }
-                                    .testTag("mini_capsule_to_notif"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.22f))
-                                        .border(0.7.dp, Color.White.copy(alpha = 0.55f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Notifications,
-                                        contentDescription = stringResource(R.string.cd_switch_capsule_notif),
-                                        tint = SwatchRosePearl,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onNext)
-                                    .testTag("mini_capsule_next"),
+                                    .clickable(onClick = onPlayPause)
+                                    .testTag("mini_capsule_play_pause"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.SkipNext,
-                                    contentDescription = stringResource(R.string.cd_next_track),
-                                    tint = Color.White.copy(alpha = 0.90f),
+                                    imageVector = if (minimizedMedia.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_play_pause),
+                                    tint = Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
+                            }
+
+                            if (canSwitch) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onToggleMode(true) }
+                                        .testTag("mini_capsule_to_notif"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.22f))
+                                            .border(0.7.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Notifications,
+                                            contentDescription = stringResource(R.string.cd_switch_capsule_notif),
+                                            tint = SwatchRosePearl,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onNext)
+                                        .testTag("mini_capsule_next"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SkipNext,
+                                        contentDescription = stringResource(R.string.cd_next_track),
+                                        tint = Color.White.copy(alpha = 0.90f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -677,22 +686,25 @@ fun LiquidGlassMiniCapsule(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp)
-                            .padding(start = 9.dp, end = if (canSwitch) 4.dp else 14.dp),
+                            .padding(start = 9.dp, end = if (canSwitch) 6.dp else 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(CircleShape)
-                                .clickable(onClick = onOpenNotifications),
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onOpenNotifications
+                                ),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.White.copy(alpha = 0.22f))
-                                    .border(0.7.dp, Color.White.copy(alpha = 0.48f), RoundedCornerShape(10.dp)),
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.18f))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.48f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 val bmp = latestNotif.appIcon
@@ -701,7 +713,7 @@ fun LiquidGlassMiniCapsule(
                                         bitmap = bmp.asImageBitmap(),
                                         contentDescription = latestNotif.appLabel,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.size(36.dp)
                                     )
                                 } else {
                                     Icon(
@@ -739,9 +751,9 @@ fun LiquidGlassMiniCapsule(
                         }
 
                         if (canSwitch && minimizedMedia != null) {
+                            Spacer(modifier = Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
                                     .size(36.dp)
                                     .clip(CircleShape)
                                     .clickable { onToggleMode(false) }
@@ -756,7 +768,7 @@ fun LiquidGlassMiniCapsule(
                                         .border(0.8.dp, Color.White.copy(alpha = 0.65f), CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val art = minimizedMedia.albumArt
+                                    val art = minimizedMedia.albumArt ?: minimizedMedia.appIcon
                                     if (art != null && !art.isRecycled) {
                                         Image(
                                             bitmap = art.asImageBitmap(),
@@ -805,7 +817,23 @@ fun LiquidGlassMiniCapsule(
 
 @Composable
 private fun MiniEqualizerBars(isPlaying: Boolean) {
-    if (!isPlaying) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    var isStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val isPowerSave = remember(context, isStarted) {
+        runCatching { context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true }.getOrDefault(false)
+    }
+
+    if (!isPlaying || !isStarted || isPowerSave) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(1.5.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -815,9 +843,9 @@ private fun MiniEqualizerBars(isPlaying: Boolean) {
                 Box(
                     modifier = Modifier
                         .width(2.dp)
-                        .height(3.dp)
+                        .height(if (isPlaying) 5.dp else 3.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.55f))
+                        .background(if (isPlaying) SwatchRosePearl else Color.White.copy(alpha = 0.55f))
                 )
             }
         }

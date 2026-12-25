@@ -25,13 +25,14 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import android.util.LruCache
 import androidx.compose.runtime.Immutable
 import androidx.core.app.NotificationManagerCompat
+import com.example.data.CustomWallpaperStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 
 private const val TAG = "LiquidGlassNotifMedia"
@@ -77,6 +78,7 @@ internal data class MediaNotificationFallback(
     val artist: String,
     val album: String,
     val art: Bitmap?,
+    val appSmallIcon: Bitmap? = null,
     val postTime: Long
 )
 
@@ -90,8 +92,22 @@ object NotificationMediaHub {
     private val _listenerConnected = MutableStateFlow(false)
     val listenerConnected: StateFlow<Boolean> = _listenerConnected.asStateFlow()
 
-    private val iconCache = ConcurrentHashMap<String, Bitmap>()
-    private val labelCache = ConcurrentHashMap<String, String>()
+    private val iconCache = LruCache<String, Bitmap>(16)
+    private val labelCache = LruCache<String, String>(24)
+
+    /**
+     * Releases cached app icons and labels when the app moves to background or under memory pressure.
+     * Bitmaps are evicted (not recycled) so any Compose frame still referencing them stays safe.
+     */
+    fun trimCaches(clearIcons: Boolean) {
+        if (clearIcons) {
+            iconCache.evictAll()
+            labelCache.evictAll()
+        } else {
+            iconCache.trimToSize(8)
+            labelCache.trimToSize(12)
+        }
+    }
 
     @Volatile
     private var activeController: MediaController? = null
@@ -155,7 +171,20 @@ object NotificationMediaHub {
     }
 
     internal fun updateNotifications(list: List<LockNotificationItem>) {
-        _notifications.value = list
+        val prev = _notifications.value
+        val unchanged = prev.size == list.size && prev.indices.all { i ->
+            val a = prev[i]
+            val b = list[i]
+            a.key == b.key &&
+                a.postTime == b.postTime &&
+                a.count == b.count &&
+                a.title == b.title &&
+                a.text == b.text &&
+                (a.appIcon != null) == (b.appIcon != null)
+        }
+        if (!unchanged) {
+            _notifications.value = list
+        }
     }
 
     internal fun setActiveMediaController(
@@ -220,13 +249,34 @@ object NotificationMediaHub {
                 ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         }.getOrNull() ?: fallback?.art
 
-        val safeArt = rawArt?.let { toSafeSoftwareBitmap(it, maxEdge = 256) }
+        val safeArt = rawArt?.let { toSafeSoftwareBitmap(it, maxEdge = 160) }
         val duration = (metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
         val pos = (pb?.position ?: 0L).coerceAtLeast(0L)
         val isPlaying = pb?.state == PlaybackState.STATE_PLAYING ||
             pb?.state == PlaybackState.STATE_BUFFERING ||
             pb?.state == PlaybackState.STATE_FAST_FORWARDING ||
             pb?.state == PlaybackState.STATE_REWINDING
+
+        val resolvedAppIcon = if (pkg.isNotBlank()) {
+            resolveAppIcon(context, pkg) ?: fallback?.appSmallIcon?.let { toSafeSoftwareBitmap(it, maxEdge = 64) }
+        } else {
+            fallback?.appSmallIcon?.let { toSafeSoftwareBitmap(it, maxEdge = 64) }
+        }
+
+        val prev = _mediaState.value
+        if (prev != null &&
+            prev.packageName == pkg &&
+            prev.title == title &&
+            prev.artist == artist &&
+            prev.album == album &&
+            prev.isPlaying == isPlaying &&
+            prev.durationMs == duration &&
+            (prev.positionMs / 2_000L) == (pos / 2_000L) &&
+            !(prev.albumArt == null && safeArt != null) &&
+            !(prev.appIcon == null && resolvedAppIcon != null)
+        ) {
+            return
+        }
 
         _mediaState.value = LockMediaState(
             packageName = pkg,
@@ -235,7 +285,7 @@ object NotificationMediaHub {
             artist = artist,
             album = album,
             albumArt = safeArt,
-            appIcon = if (pkg.isNotBlank()) resolveAppIcon(context, pkg) else null,
+            appIcon = resolvedAppIcon,
             durationMs = duration,
             positionMs = pos,
             isPlaying = isPlaying,
@@ -341,23 +391,28 @@ object NotificationMediaHub {
     }
 
     internal fun resolveAppLabel(context: Context, pkg: String): String {
-        return labelCache.getOrPut(pkg) {
-            runCatching {
-                val pm = context.packageManager
-                val appInfo = pm.getApplicationInfo(pkg, 0)
-                pm.getApplicationLabel(appInfo).toString()
-            }.getOrDefault(pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() })
-        }
+        labelCache.get(pkg)?.let { return it }
+        val label = runCatching {
+            val pm = context.packageManager
+            val appInfo = pm.getApplicationInfo(pkg, 0)
+            pm.getApplicationLabel(appInfo).toString()
+        }.getOrDefault(pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() })
+        labelCache.put(pkg, label)
+        return label
     }
 
     internal fun resolveAppIcon(context: Context, pkg: String): Bitmap? {
-        iconCache[pkg]?.takeIf { !it.isRecycled }?.let { return it }
-        val bmp = runCatching {
-            val drawable = context.packageManager.getApplicationIcon(pkg)
-            drawableToSmallBitmap(drawable, 72)
-        }.getOrNull()
+        iconCache.get(pkg)?.takeIf { !it.isRecycled }?.let { return it }
+        val pm = context.packageManager
+        val drawable = runCatching { pm.getApplicationIcon(pkg) }.getOrNull()
+            ?: runCatching { pm.getApplicationInfo(pkg, 0).loadIcon(pm) }.getOrNull()
+            ?: runCatching {
+                val pkgCtx = context.createPackageContext(pkg, 0)
+                pkgCtx.packageManager.getApplicationIcon(pkg)
+            }.getOrNull()
+        val bmp = drawable?.let { runCatching { drawableToSmallBitmap(it, 64) }.getOrNull() }
         if (bmp != null) {
-            iconCache[pkg] = bmp
+            iconCache.put(pkg, bmp)
         }
         return bmp
     }
@@ -420,6 +475,15 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
         refreshAllInternal()
     }
 
+    private val debouncedRefresh = Runnable {
+        refreshAllInternal()
+    }
+
+    private fun scheduleDebouncedRefresh() {
+        mainHandler.removeCallbacks(debouncedRefresh)
+        mainHandler.postDelayed(debouncedRefresh, 250L)
+    }
+
     private val sessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
         syncControllers(controllers.orEmpty())
     }
@@ -443,21 +507,32 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         mainHandler.removeCallbacks(delayedSettleRefresh)
+        mainHandler.removeCallbacks(debouncedRefresh)
         stopObservingMedia()
         NotificationMediaHub.detachListener(this)
         super.onListenerDisconnected()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        refreshAllInternal()
+        scheduleDebouncedRefresh()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        refreshAllInternal()
+        scheduleDebouncedRefresh()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            CustomWallpaperStore.trimCaches(clearAll = true)
+            NotificationMediaHub.trimCaches(clearIcons = level >= TRIM_MEMORY_BACKGROUND)
+        }
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(delayedSettleRefresh)
+        mainHandler.removeCallbacks(debouncedRefresh)
         stopObservingMedia()
         NotificationMediaHub.detachListener(this)
         super.onDestroy()
@@ -487,9 +562,18 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
             val title = extractTitle(extras, n).orEmpty()
             val artist = extractText(extras, n).orEmpty()
             val album = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
-            val art = extractMediaArt(applicationContext, n, extras)
             val prev = extractedFallbacks[token]
             if (prev == null || sbn.postTime >= prev.postTime) {
+                val cached = mediaFallbacks[token]
+                val canReuseBitmaps = cached != null &&
+                    cached.packageName == sbn.packageName &&
+                    cached.title == title &&
+                    cached.artist == artist &&
+                    cached.postTime == sbn.postTime &&
+                    (cached.art == null || !cached.art.isRecycled) &&
+                    (cached.appSmallIcon == null || !cached.appSmallIcon.isRecycled)
+                val art = if (canReuseBitmaps) cached?.art else extractMediaArt(applicationContext, n, extras)
+                val smallIconBmp = if (canReuseBitmaps) cached?.appSmallIcon else extractSmallIconBitmap(applicationContext, n)
                 extractedFallbacks[token] = MediaNotificationFallback(
                     packageName = sbn.packageName,
                     token = token,
@@ -497,6 +581,7 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
                     artist = artist,
                     album = album,
                     art = art,
+                    appSmallIcon = smallIconBmp,
                     postTime = sbn.postTime
                 )
             }
@@ -751,14 +836,26 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
             if (loaded is BitmapDrawable && loaded.bitmap != null && !loaded.bitmap.isRecycled) {
                 return loaded.bitmap
             } else if (loaded != null) {
-                val bmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+                val bmp = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)
-                loaded.setBounds(0, 0, 192, 192)
+                loaded.setBounds(0, 0, 160, 160)
                 loaded.draw(canvas)
                 return bmp
             }
         }
         @Suppress("DEPRECATION")
         return notification.largeIcon?.takeIf { !it.isRecycled }
+    }
+
+    private fun extractSmallIconBitmap(context: Context, notification: Notification): Bitmap? {
+        val iconObj: Icon = runCatching { notification.smallIcon }.getOrNull() ?: return null
+        val loaded = runCatching { iconObj.loadDrawable(context) }.getOrNull() ?: return null
+        return runCatching {
+            val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            loaded.setBounds(8, 8, 56, 56)
+            loaded.draw(canvas)
+            bmp
+        }.getOrNull()
     }
 }

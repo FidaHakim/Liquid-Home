@@ -1,5 +1,5 @@
 {
-  "name": "Liquid Glass",
+  "name": "Liquid Home",
   "description": "iOS 27 inspired liquid glass lock screen studio with live depth-effect clock, real device widgets, collections gallery, and hardware flashlight and camera controls.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

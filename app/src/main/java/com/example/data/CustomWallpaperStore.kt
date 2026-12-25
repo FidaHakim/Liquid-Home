@@ -37,8 +37,16 @@ object CustomWallpaperStore {
     private const val MAX_WALLPAPER_EDGE_PX = 2160
     private const val JPEG_QUALITY = 92
 
-    // Tiny cached softly-blurred wallpaper bitmaps for real zero-overhead Liquid Glass refraction (~220 KB each)
-    private val refractedCache = object : LruCache<String, Bitmap>(6) {}
+    // Tiny cached softly-blurred wallpaper bitmaps for real Liquid Glass refraction (max 2, ~45 KB each in RGB_565)
+    private val refractedCache = object : LruCache<String, Bitmap>(2) {}
+
+    fun trimCaches(clearAll: Boolean) {
+        if (clearAll) {
+            refractedCache.evictAll()
+        } else {
+            refractedCache.trimToSize(1)
+        }
+    }
 
     fun wallpaperDir(context: Context): File =
         File(context.applicationContext.filesDir, WALLPAPER_DIR).apply {
@@ -273,7 +281,8 @@ object CustomWallpaperStore {
     fun decodeSafeWallpaperBitmap(
         context: Context,
         profile: LockScreenProfile,
-        maxEdgePx: Int = MAX_WALLPAPER_EDGE_PX
+        maxEdgePx: Int = MAX_WALLPAPER_EDGE_PX,
+        preferRgb565: Boolean = false
     ): Bitmap? {
         val appCtx = context.applicationContext
         val uriStr = profile.customPhotoUri
@@ -293,7 +302,7 @@ object CustomWallpaperStore {
                 }
             }
         }
-        return decodeSampledFromResource(appCtx, profile.preset.drawableRes, maxEdgePx)
+        return decodeSampledFromResource(appCtx, profile.preset.drawableRes, maxEdgePx, preferRgb565)
     }
 
     /**
@@ -311,15 +320,15 @@ object CustomWallpaperStore {
         var src: Bitmap? = null
         var small: Bitmap? = null
         try {
-            src = decodeSafeWallpaperBitmap(context.applicationContext, profile, maxEdgePx = 420)
+            src = decodeSafeWallpaperBitmap(context.applicationContext, profile, maxEdgePx = 220, preferRgb565 = true)
                 ?: return@withContext null
-            val targetW = 144
+            val targetW = 108
             val aspect = (src.height.toFloat() / src.width.coerceAtLeast(1).toFloat()).coerceIn(0.6f, 2.6f)
-            val targetH = (targetW * aspect).roundToInt().coerceIn(96, 360)
+            val targetH = (targetW * aspect).roundToInt().coerceIn(72, 260)
             small = Bitmap.createScaledBitmap(src, targetW, targetH, true)
 
             // Fast optical saturation + soft Gaussian-like stack blur (gives true Apple Liquid Glass color bleed!)
-            val blurred = fastBoxBlur(small, radius = 9, passes = 3)
+            val blurred = fastBoxBlur(small, radius = 7, passes = 2)
             val vibrant = applyGlassVibrancyAndTone(blurred, profile.backdropTone)
             if (vibrant !== blurred && !blurred.isRecycled) blurred.recycle()
 
@@ -334,7 +343,7 @@ object CustomWallpaperStore {
     }
 
     private fun applyGlassVibrancyAndTone(src: Bitmap, tone: BackdropTone): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.RGB_565)
         val canvas = android.graphics.Canvas(out)
         val cm = ColorMatrix().apply { setSaturation(1.38f) }
         val lift = ColorMatrix(
@@ -488,7 +497,12 @@ object CustomWallpaperStore {
         }
     }
 
-    private fun decodeSampledFromResource(context: Context, resId: Int, maxEdgePx: Int): Bitmap? {
+    private fun decodeSampledFromResource(
+        context: Context,
+        resId: Int,
+        maxEdgePx: Int,
+        preferRgb565: Boolean = false
+    ): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply {
                 inJustDecodeBounds = true
@@ -497,7 +511,7 @@ object CustomWallpaperStore {
             BitmapFactory.decodeResource(context.resources, resId, bounds)
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdgePx)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = if (preferRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
                 inScaled = false
             }
             BitmapFactory.decodeResource(context.resources, resId, opts)

@@ -25,7 +25,7 @@ import kotlin.math.sqrt
  * - Caches preset masks once per preset ID and cleans up stale custom photo masks
  */
 object DepthMaskGenerator {
-    private const val MAX_ANALYSIS_EDGE = 360
+    private const val MAX_ANALYSIS_EDGE = 280
     const val PRESET_MASK_VERSION = "v4"
 
     fun cachedPresetMaskFile(context: Context, presetId: String): File {
@@ -56,7 +56,8 @@ object DepthMaskGenerator {
             src = CustomWallpaperStore.decodeSafeWallpaperBitmap(
                 context = appCtx,
                 profile = profile,
-                maxEdgePx = 640
+                maxEdgePx = 420,
+                preferRgb565 = true
             ) ?: return@withContext null
 
             // Preserve TRUE source aspect ratio so mask maps 1:1 with ContentScale.Crop on every display!

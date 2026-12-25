@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a bug, crash, or OEM lock-screen/media issue in Liquid Home
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting a bug! Please include device and OEM ROM details so we can reproduce it quickly.
+  - type: input
+    id: device
+    attributes:
+      label: Device Model & OEM ROM
+      description: Example: Pixel 8 (Android 15), OPPO Reno (ColorOS 15), Infinix Hot 30 (XOS 13)
+      placeholder: e.g., Pixel 8 · Android 15
+    validations:
+      required: true
+  - type: input
+    id: android_version
+    attributes:
+      label: Android Version
+      placeholder: e.g., Android 14 / Android 15
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Feature
+      options:
+        - Lock Screen Overlay & Wake Guard
+        - Clocks, Typography & Double Color
+        - Wallpapers, Depth Effect & Spatial Parallax
+        - Music Player Card & Mini Capsule
+        - Notifications Listener
+        - Widgets & System Controls
+        - Double-Tap to Screen Off (Accessibility)
+        - Hide from Home Screen
+        - RAM & Battery / Performance
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and expected vs. actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Lock the screen and wake the device
+        2. Trigger the affected feature
+        3. Observe behavior...
+    validations:
+      required: true
