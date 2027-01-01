@@ -73,7 +73,8 @@ fun splitClockLinesForLayout(rawTime: String, script: NumeralScript, layoutMode:
     val formatted = formatNumeralString(rawTime, script)
     val digitsOnly = formatted.filter { it != ':' && it != ' ' && it != '.' }
     return when (layoutMode) {
-        ClockLayoutMode.FLUX_WIDE -> {
+        ClockLayoutMode.FLUX_WIDE,
+        ClockLayoutMode.SPLIT_LEFT -> {
             if (formatted.contains(':')) {
                 val parts = formatted.split(':')
                 val hh = parts.getOrNull(0).orEmpty().let { if (it.length == 1) formatNumeralString("0", script) + it else it }
@@ -83,8 +84,7 @@ fun splitClockLinesForLayout(rawTime: String, script: NumeralScript, layoutMode:
                 listOf(digitsOnly.ifBlank { formatted })
             }
         }
-        ClockLayoutMode.FLUX_STACKED,
-        ClockLayoutMode.SPLIT_LEFT -> {
+        ClockLayoutMode.FLUX_STACKED -> {
             if (formatted.contains(':')) {
                 val parts = formatted.split(':')
                 val hh = parts.getOrNull(0).orEmpty().let { if (it.length == 1) formatNumeralString("0", script) + it else it }
@@ -175,7 +175,7 @@ fun LiquidGlassClock(
     val isWideScript = numeralScript != NumeralScript.LATIN
 
     val verticalScale = when {
-        isSplitLeft -> if (isWideScript) 0.80f + (safeStretch - 0.60f) * 0.28f else 0.90f + (safeStretch - 0.60f) * 0.36f
+        isSplitLeft -> if (isWideScript) 0.88f + (safeStretch - 0.60f) * 0.44f else 0.92f + (safeStretch - 0.60f) * 0.86f
         isStacked -> if (isWideScript) 0.78f + (safeStretch - 0.60f) * 0.28f else 0.86f + (safeStretch - 0.60f) * 0.36f
         isWideScript -> 0.74f + (safeStretch - 0.60f) * 0.56f
         isFluxWide -> 0.84f + (safeStretch - 0.60f) * 0.76f
@@ -183,13 +183,13 @@ fun LiquidGlassClock(
     }
     val tiltExtraHeightFactor = 1f + (abs(safeTilt) / 20f) * 0.30f
     val heightMultiplier = when {
-        isSplitLeft -> (2.32f + (verticalScale - 0.90f).coerceAtLeast(0f) * 1.15f) * tiltExtraHeightFactor
+        isSplitLeft -> (1.02f + (verticalScale - 0.92f).coerceAtLeast(0f) * 0.94f) * tiltExtraHeightFactor
         isStacked -> (2.18f + (verticalScale - 0.86f).coerceAtLeast(0f) * 1.15f) * tiltExtraHeightFactor
         isFluxWide -> (1.28f + (verticalScale - 0.84f).coerceAtLeast(0f) * 1.05f) * tiltExtraHeightFactor
         else -> (1.24f + (verticalScale - 0.74f).coerceAtLeast(0f) * 1.05f) * tiltExtraHeightFactor
     }
-    val borderPadV = if (showSelectionOutline || isInteractiveFrame) 18.dp else 12.dp
-    val borderPadH = if (showSelectionOutline || isInteractiveFrame) 16.dp else 10.dp
+    val borderPadV = if (showSelectionOutline || isInteractiveFrame) 18.dp else if (isSplitLeft) 4.dp else 12.dp
+    val borderPadH = if (showSelectionOutline || isInteractiveFrame) 16.dp else if (isSplitLeft) 4.dp else 10.dp
     val clockHeight = (baseHeight * heightMultiplier) + (borderPadV * 2)
 
     val shadowPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
@@ -303,13 +303,13 @@ fun LiquidGlassClock(
             val widestLine = lines.maxByOrNull { fillPaint.measureText(it) } ?: lines.first()
             val measuredW = fillPaint.measureText(widestLine).coerceAtLeast(1f)
             val widthTarget = w * when {
-                isSplitLeft -> if (isWideScript) 0.88f else 0.94f
+                isSplitLeft -> if (isWideScript) 0.90f else 0.98f
                 isStacked -> if (isWideScript) 0.58f else 0.64f
                 isFluxWide -> if (isWideScript) 0.86f else 0.92f
                 else -> if (isWideScript) 0.84f else maxTextSizePxFactor
             }
             val baseHeightTarget = baseHeight.toPx() * when {
-                isSplitLeft -> 0.96f
+                isSplitLeft -> 1.12f
                 isStacked -> 0.90f
                 isWideScript -> 0.84f
                 isFluxWide -> 1.04f
@@ -317,11 +317,11 @@ fun LiquidGlassClock(
             }
             val tiltFitFactor = 1f - (abs(safeTilt) / 20f) * 0.16f
             var computedTextSize = (((widthTarget / measuredW) * 160f)
-                .coerceAtMost(baseHeightTarget * (if (isSplitLeft) 1.24f else if (isStacked) 1.04f else 1.18f)) * tiltFitFactor)
+                .coerceAtMost(baseHeightTarget * (if (isSplitLeft) 1.38f else if (isStacked) 1.04f else 1.18f)) * tiltFitFactor)
                 .coerceAtLeast(12f)
 
             val horizontalScale = when {
-                isSplitLeft -> 0.94f
+                isSplitLeft -> 0.98f
                 isStacked && effectiveFontStyle == ClockFontStyle.TALL_CONDENSED -> 0.92f
                 isFluxWide && effectiveFontStyle == ClockFontStyle.TALL_CONDENSED -> 0.90f
                 effectiveFontStyle == ClockFontStyle.TALL_CONDENSED -> 0.88f
@@ -483,6 +483,11 @@ fun LiquidGlassClock(
                     boundsLeft, gradTop - computedTextSize * 0.5f,
                     boundsRight, gradBottom + computedTextSize * 0.5f
                 )
+                val safeLayerBounds = layerBounds.width().isFinite() &&
+                    layerBounds.height().isFinite() &&
+                    layerBounds.width() > 1f &&
+                    layerBounds.height() > 1f
+                if (!safeLayerBounds) return@Canvas
                 val layer = native.saveLayer(layerBounds, null)
 
                 fillPaint.apply {

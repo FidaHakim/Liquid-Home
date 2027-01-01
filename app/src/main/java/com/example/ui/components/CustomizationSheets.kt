@@ -49,7 +49,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
-import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.NotificationsPaused
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Public
@@ -62,12 +62,9 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -125,6 +122,7 @@ import com.example.ui.theme.SwatchRosePearl
 @Composable
 fun FontAndColorSheet(
     profile: LockScreenProfile,
+    liveTime: String,
     onSelectFont: (ClockFontStyle) -> Unit,
     onSelectScript: (NumeralScript) -> Unit,
     onWeightChange: (Float) -> Unit,
@@ -146,6 +144,7 @@ fun FontAndColorSheet(
     onToggleSpatialParallax: () -> Unit,
     onToggleWallpaperExtend: () -> Unit,
     onOpenRainbowPicker: () -> Unit,
+    onOpenSecondaryRainbowPicker: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -281,6 +280,9 @@ fun FontAndColorSheet(
                 items(ClockLayoutMode.entries) { layout ->
                     val selected = profile.clockLayoutMode == layout
                     val borderColor = if (selected) Color(0xFF4DA3FF) else Color.White.copy(alpha = 0.18f)
+                    val sampleLines = remember(liveTime, profile.numeralScript, layout) {
+                        splitClockLinesForLayout(liveTime, profile.numeralScript, layout)
+                    }
                     Column(
                         modifier = Modifier
                             .width(74.dp)
@@ -303,7 +305,7 @@ fun FontAndColorSheet(
                     ) {
                         when (layout) {
                             ClockLayoutMode.HERO -> Text(
-                                text = "21:05",
+                                text = sampleLines.firstOrNull().orEmpty(),
                                 color = Color.White,
                                 fontFamily = OutfitFont,
                                 fontSize = 18.sp,
@@ -311,7 +313,7 @@ fun FontAndColorSheet(
                                 maxLines = 1
                             )
                             ClockLayoutMode.FLUX_WIDE -> Text(
-                                text = "2105",
+                                text = sampleLines.firstOrNull().orEmpty(),
                                 color = Color.White,
                                 fontFamily = OutfitFont,
                                 fontSize = 20.sp,
@@ -320,7 +322,7 @@ fun FontAndColorSheet(
                                 maxLines = 1
                             )
                             ClockLayoutMode.FLUX_STACKED -> Text(
-                                text = "21\n05",
+                                text = sampleLines.joinToString("\n"),
                                 color = Color.White,
                                 fontFamily = OutfitFont,
                                 fontSize = 15.sp,
@@ -328,43 +330,50 @@ fun FontAndColorSheet(
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 2
                             )
-                            ClockLayoutMode.SPLIT_LEFT -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = "13",
-                                        color = Color(0xFF98AD72),
-                                        fontFamily = OutfitFont,
-                                        fontSize = 13.sp,
-                                        lineHeight = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        text = "02",
-                                        color = Color(0xFFD2DFBE),
-                                        fontFamily = OutfitFont,
-                                        fontSize = 13.sp,
-                                        lineHeight = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
+                            ClockLayoutMode.SPLIT_LEFT -> {
+                                val stackedPair = remember(liveTime, profile.numeralScript) {
+                                    splitClockLinesForLayout(liveTime, profile.numeralScript, ClockLayoutMode.FLUX_STACKED)
                                 }
-                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.72f)))
-                                        Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.72f)))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = stackedPair.getOrElse(0) { sampleLines.firstOrNull().orEmpty() },
+                                            color = Color(0xFF98AD72),
+                                            fontFamily = OutfitFont,
+                                            fontSize = 13.sp,
+                                            lineHeight = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        if (stackedPair.size > 1) {
+                                            Text(
+                                                text = stackedPair[1],
+                                                color = Color(0xFFD2DFBE),
+                                                fontFamily = OutfitFont,
+                                                fontSize = 13.sp,
+                                                lineHeight = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.72f)))
-                                        Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.72f)))
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.72f)))
+                                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.72f)))
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.72f)))
+                                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.72f)))
+                                        }
                                     }
                                 }
                             }
                             ClockLayoutMode.COMPACT -> Text(
-                                text = "18:30",
+                                text = sampleLines.firstOrNull().orEmpty(),
                                 color = Color.White.copy(alpha = 0.90f),
                                 fontFamily = OutfitFont,
                                 fontSize = 12.sp,
@@ -487,6 +496,10 @@ fun FontAndColorSheet(
                             Color(0xFF9AC5F4),
                             Color(0xFFF6C6EA),
                             Color(0xFFFFD8A9)
+                        )
+                        RainbowSwatchCircle(
+                            onClick = onOpenSecondaryRainbowPicker,
+                            testTag = "second_swatch_rainbow"
                         )
                         extraDoubleSwatches.forEachIndexed { idx, col ->
                             val isSelected = profile.secondaryClockColor == col
@@ -990,7 +1003,6 @@ private fun RainbowSwatchCircle(onClick: () -> Unit, testTag: String) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GlassTrackSlider(
     value: Float,
@@ -999,35 +1011,12 @@ private fun GlassTrackSlider(
     trackBrush: Brush,
     testTag: String
 ) {
-    Slider(
+    LiquidCapsuleSlider(
         value = value,
         onValueChange = onValueChange,
         valueRange = valueRange,
-        thumb = {
-            // Signature iOS 27 horizontal white pill/capsule thumb
-            Box(
-                modifier = Modifier
-                    .width(28.dp)
-                    .height(16.dp)
-                    .shadow(4.dp, CircleShape)
-                    .clip(CircleShape)
-                    .background(Color(0xFFFAF9FD))
-                    .border(0.6.dp, Color.White, CircleShape)
-            )
-        },
-        track = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.5.dp)
-                    .clip(CircleShape)
-                    .background(trackBrush)
-            )
-        },
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(26.dp)
-            .testTag(testTag)
+        trackBrush = trackBrush,
+        testTag = testTag
     )
 }
 
@@ -1192,21 +1181,21 @@ fun AddWidgetsSheet(
                     }
                 }
 
-                // Row 2: 1 wide accent-bar card + 2 circular gauge tiles (exact Screenshot 20 rhythm!)
+                // Row 2: 1 wide Alarm summary card + Storage + Audio gauges
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Ios27PickerWideTile(
-                            title = telemetry.dateLabel,
-                            subtitle = telemetry.nextAlarmLabel?.let { "Alarm $it" } ?: "No alarm set",
-                            detail = telemetry.weekdayShort,
-                            isSelected = activeWidgets.contains(LockWidgetType.CALENDAR),
+                            title = "Next Alarm",
+                            subtitle = telemetry.nextAlarmLabel ?: "No alarm set",
+                            detail = telemetry.dateLabel,
+                            isSelected = activeWidgets.contains(LockWidgetType.NEXT_ALARM),
                             showAccentBar = true,
-                            badgeIcon = Icons.Rounded.CalendarToday,
-                            badgeColor = Color(0xFF5E5CE6),
-                            onClick = { onToggleWidget(LockWidgetType.CALENDAR) },
+                            badgeIcon = Icons.Rounded.Alarm,
+                            badgeColor = Color(0xFFFF9F0A),
+                            onClick = { onToggleWidget(LockWidgetType.NEXT_ALARM) },
                             modifier = Modifier.weight(2.08f)
                         )
                         Ios27PickerSquareTile(
@@ -1230,7 +1219,7 @@ fun AddWidgetsSheet(
                     }
                 }
 
-                // Row 3: 4 clean centered glyph glass tiles (Screenshot 20 row 3!)
+                // Row 3: 3 clean quick tool & clock glass tiles (no duplicates)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1266,20 +1255,10 @@ fun AddWidgetsSheet(
                             useMiniGlyphOnly = true,
                             modifier = Modifier.weight(1f)
                         )
-                        Ios27PickerSquareTile(
-                            widget = LockWidgetType.BATTERY,
-                            telemetry = telemetry,
-                            isSelected = activeWidgets.contains(LockWidgetType.BATTERY),
-                            badgeIcon = Icons.Rounded.BatteryChargingFull,
-                            badgeColor = Color(0xFF34C759),
-                            onClick = { onToggleWidget(LockWidgetType.BATTERY) },
-                            useMiniGlyphOnly = true,
-                            modifier = Modifier.weight(1f)
-                        )
                     }
                 }
 
-                // Row 4: 2 wide rectangular summary cards side by side (Screenshot 20 row 4!)
+                // Row 4: 2 honest single-purpose wide summary cards (Calendar & Device Storage)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1287,8 +1266,8 @@ fun AddWidgetsSheet(
                     ) {
                         Ios27PickerWideTile(
                             title = "Calendar",
-                            subtitle = telemetry.dateLabel,
-                            detail = "${telemetry.batteryPercent}% Battery",
+                            subtitle = telemetry.fullDateShort,
+                            detail = telemetry.weekdayShort,
                             isSelected = activeWidgets.contains(LockWidgetType.CALENDAR),
                             showAccentBar = false,
                             badgeIcon = Icons.Rounded.CalendarToday,
@@ -1297,14 +1276,14 @@ fun AddWidgetsSheet(
                             modifier = Modifier.weight(1f)
                         )
                         Ios27PickerWideTile(
-                            title = telemetry.networkLabel,
-                            subtitle = if (telemetry.totalStorageGb > 0) "${telemetry.freeStorageGb} GB Free" else "Device",
-                            detail = "Vol ${telemetry.volumePercent}% · ${telemetry.ringerModeLabel}",
+                            title = "Device Storage",
+                            subtitle = if (telemetry.totalStorageGb > 0) "${telemetry.freeStorageGb} GB Free" else "Unavailable",
+                            detail = if (telemetry.totalStorageGb > 0) "${telemetry.totalStorageGb} GB Total" else "",
                             isSelected = activeWidgets.contains(LockWidgetType.STORAGE),
                             showAccentBar = false,
-                            leadingIcon = Icons.Rounded.Wifi,
+                            leadingIcon = Icons.Rounded.Storage,
                             badgeIcon = Icons.Rounded.Settings,
-                            badgeColor = Color(0xFF0A84FF),
+                            badgeColor = Color(0xFF32ADE6),
                             onClick = { onToggleWidget(LockWidgetType.STORAGE) },
                             modifier = Modifier.weight(1f)
                         )
@@ -1547,6 +1526,9 @@ fun ShortcutPickerSheet(
 @Composable
 fun FocusModeSheet(
     currentMode: FocusMode,
+    systemMode: FocusMode,
+    hasDndAccess: Boolean,
+    onRequestDndAccess: () -> Unit,
     onSelect: (FocusMode) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -1563,25 +1545,81 @@ fun FocusModeSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Link Focus Mode", color = Color.White, fontFamily = OutfitFont, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.label_focus), color = Color.White, fontFamily = OutfitFont, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 IconButton(onClick = onClose) {
                     Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close_sheet), tint = Color.White)
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+
+            if (!hasDndAccess) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0x2EFF9F0A))
+                        .border(0.8.dp, Color(0x88FF9F0A), RoundedCornerShape(16.dp))
+                        .clickable(onClick = onRequestDndAccess)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag("grant_dnd_access_card"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.label_dnd_access_title),
+                            color = Color.White,
+                            fontFamily = OutfitFont,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.label_dnd_access_desc),
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontFamily = OutfitFont,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFFFF9F0A))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.label_allow),
+                            color = Color(0xFF1A1410),
+                            fontFamily = OutfitFont,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "${stringResource(R.string.label_dnd_synced)} · ${if (systemMode == FocusMode.NONE) "Off" else systemMode.label}",
+                    color = ActiveGreen,
+                    fontFamily = OutfitFont,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+
             FocusMode.entries.forEach { mode ->
-                val selected = mode == currentMode
+                val selected = hasDndAccess && mode == systemMode || (!hasDndAccess && mode == currentMode)
                 val icon = when (mode) {
-                    FocusMode.NONE -> Icons.Rounded.Close
-                    FocusMode.PERSONAL -> Icons.Rounded.Person
-                    FocusMode.WORK -> Icons.Rounded.Work
-                    FocusMode.SLEEP -> Icons.Rounded.DarkMode
+                    FocusMode.NONE -> Icons.Rounded.Notifications
+                    FocusMode.PRIORITY -> Icons.Rounded.NotificationsPaused
+                    FocusMode.ALARMS_ONLY -> Icons.Rounded.Alarm
                     FocusMode.DO_NOT_DISTURB -> Icons.Rounded.NotificationsOff
-                    FocusMode.FITNESS -> Icons.Rounded.DirectionsRun
                 }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 52.dp)
                         .padding(vertical = 4.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (selected) Color(0x42FFFFFF) else Color(0x1CFFFFFF))
@@ -1601,7 +1639,7 @@ fun FocusModeSheet(
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = if (mode == FocusMode.NONE) "None (Off)" else mode.label,
+                        text = if (mode == FocusMode.NONE) "Off (Allow All)" else mode.label,
                         color = Color.White,
                         fontFamily = OutfitFont,
                         fontSize = 15.sp,
@@ -2028,7 +2066,7 @@ fun AddCollectionSheet(
                             .size(220, 360)
                             .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
                             .allowHardware(true)
-                            .crossfade(false)
+                            .crossfade(160)
                             .build()
                     }
                     Column(

@@ -35,8 +35,12 @@ import com.example.system.NotificationMediaHub
 import com.example.system.ScreenOffAccessibilityService
 import com.example.system.TorchController
 import com.example.system.applyProfileAsDeviceLockWallpaper
+import com.example.system.applySystemFocusMode
+import com.example.system.isAppHiddenFromLauncher
+import com.example.system.isDndPolicyAccessGranted
 import com.example.system.launchBatterySettings
 import com.example.system.launchCalendarApp
+import com.example.system.launchDndPolicyAccessSettings
 import com.example.system.launchOverlayPermissionSettings
 import com.example.system.launchRealShortcut
 import com.example.system.launchSoundSettings
@@ -46,7 +50,7 @@ import com.example.system.launchWifiSettings
 import com.example.system.observeSystemTelemetryChanges
 import com.example.system.readDeviceTelemetrySnapshot
 import com.example.system.readFastClockTelemetrySnapshot
-import com.example.system.isAppHiddenFromLauncher
+import com.example.system.readSystemFocusMode
 import com.example.system.setAppHiddenFromLauncher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,6 +71,8 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
     @Volatile
     private var torchControllerInstance: TorchController? = null
     private var telemetryJob: Job? = null
+    private var chargingBurstJob: Job? = null
+    private var lastObservedCharging: Boolean? = null
 
     private fun getOrCreateTorchController(): TorchController {
         return torchControllerInstance ?: synchronized(this) {
@@ -188,43 +194,123 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 }.flowOn(Dispatchers.IO)
                     .distinctUntilChanged()
                     .collect { snapshot ->
-                        _uiState.update { it.copy(telemetry = snapshot) }
+                        val prevCharging = lastObservedCharging
+                        lastObservedCharging = snapshot.isCharging
+                        val pluggedInNow = prevCharging == false && snapshot.isCharging
+                        _uiState.update { state ->
+                            val canShowOnLock = state.screen == AppScreen.LIVE_LOCK && state.activeSheet == ActiveSheet.NONE
+                            val nextShowCharging = when {
+                                !snapshot.isCharging -> false
+                                pluggedInNow && canShowOnLock -> true
+                                else -> state.showChargingOverlay && canShowOnLock
+                            }
+                            state.copy(
+                                telemetry = snapshot,
+                                showChargingOverlay = nextShowCharging,
+                                chargingBurstKey = if (pluggedInNow && canShowOnLock) state.chargingBurstKey + 1 else state.chargingBurstKey
+                            )
+                        }
+                        if (pluggedInNow) {
+                            startShortChargingTelemetryPulse()
+                        } else if (!snapshot.isCharging) {
+                            chargingBurstJob?.cancel()
+                            chargingBurstJob = null
+                        }
                     }
             }
         } else {
             telemetryJob?.cancel()
             telemetryJob = null
+            chargingBurstJob?.cancel()
+            chargingBurstJob = null
+            _uiState.update { it.copy(showChargingOverlay = false) }
+        }
+    }
+
+    fun triggerChargingOverlayReplay() {
+        val state = _uiState.value
+        if (!state.telemetry.isCharging || state.screen != AppScreen.LIVE_LOCK || state.activeSheet != ActiveSheet.NONE) return
+        _uiState.update {
+            it.copy(
+                showChargingOverlay = true,
+                chargingBurstKey = it.chargingBurstKey + 1
+            )
+        }
+        startShortChargingTelemetryPulse(immediateFirstRead = true)
+    }
+
+    fun dismissChargingOverlay() {
+        chargingBurstJob?.cancel()
+        chargingBurstJob = null
+        _uiState.update { it.copy(showChargingOverlay = false) }
+    }
+
+    private fun startShortChargingTelemetryPulse(immediateFirstRead: Boolean = false) {
+        chargingBurstJob?.cancel()
+        chargingBurstJob = viewModelScope.launch(Dispatchers.IO) {
+            val sampleDelaysMs = if (immediateFirstRead) {
+                longArrayOf(0L, 450L, 700L, 900L, 1000L, 1000L)
+            } else {
+                longArrayOf(350L, 650L, 900L, 1000L, 1000L)
+            }
+            for (waitMs in sampleDelaysMs) {
+                if (waitMs > 0L) delay(waitMs)
+                val current = _uiState.value
+                if (!current.showChargingOverlay || !current.telemetry.isCharging) return@launch
+                val torchCtrl = getOrCreateTorchController()
+                val prevTel = current.telemetry
+                val updated = appContext.readDeviceTelemetrySnapshot(
+                    isTorchOn = prevTel.isTorchOn,
+                    hasTorch = torchCtrl.hasTorch,
+                    dateStyle = current.displayedProfile.dateHeaderStyle,
+                    includeStorage = false,
+                    fallbackFreeStorageGb = prevTel.freeStorageGb,
+                    fallbackTotalStorageGb = prevTel.totalStorageGb
+                )
+                _uiState.update { it.copy(telemetry = updated) }
+            }
         }
     }
 
     fun refreshPermissions() {
         viewModelScope.launch {
-            val (granted, hasNotif, hidden, hasScreenOff) = withContext(Dispatchers.IO) {
-                Quad(
-                    Settings.canDrawOverlays(appContext),
-                    NotificationMediaHub.hasNotificationAccess(appContext),
-                    appContext.isAppHiddenFromLauncher(),
-                    ScreenOffAccessibilityService.isEnabled(appContext)
+            val perms = withContext(Dispatchers.IO) {
+                PermSnapshot(
+                    hasOverlay = Settings.canDrawOverlays(appContext),
+                    hasNotif = NotificationMediaHub.hasNotificationAccess(appContext),
+                    hasDnd = appContext.isDndPolicyAccessGranted(),
+                    systemFocus = appContext.readSystemFocusMode(),
+                    isHidden = appContext.isAppHiddenFromLauncher(),
+                    hasScreenOff = ScreenOffAccessibilityService.isEnabled(appContext)
                 )
             }
             _uiState.update {
                 it.copy(
-                    hasOverlayPermission = granted,
-                    hasNotificationAccess = hasNotif,
-                    isLauncherHidden = hidden,
-                    hasAccessibilityScreenOff = hasScreenOff
+                    hasOverlayPermission = perms.hasOverlay,
+                    hasNotificationAccess = perms.hasNotif,
+                    hasDndAccess = perms.hasDnd,
+                    systemFocusMode = perms.systemFocus,
+                    isLauncherHidden = perms.isHidden,
+                    hasAccessibilityScreenOff = perms.hasScreenOff
                 )
             }
-            if (hasNotif) {
+            if (perms.hasNotif) {
                 NotificationMediaHub.ensureListenerBound(appContext)
             }
-            if (granted && _uiState.value.showOnLockScreenEnabled) {
+            if (perms.hasOverlay && _uiState.value.showOnLockScreenEnabled) {
                 LockScreenService.start(appContext)
             }
         }
     }
 
-    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class PermSnapshot(
+        val hasOverlay: Boolean,
+        val hasNotif: Boolean,
+        val hasDnd: Boolean,
+        val systemFocus: FocusMode,
+        val isHidden: Boolean,
+        val hasScreenOff: Boolean
+    )
 
     fun requestScreenOffByDoubleTap() {
         if (!ScreenOffAccessibilityService.isSupportedOnDevice) {
@@ -370,6 +456,7 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                         screen = AppScreen.LIVE_LOCK,
                         activeSheet = ActiveSheet.NONE,
                         isClockSelected = false,
+                        isCreatingNewProfile = false,
                         showOnLockScreenEnabled = base.showOnLockScreenEnabled,
                         isLoaded = true
                     )
@@ -387,7 +474,8 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 draftProfile = null,
                 screen = AppScreen.LIVE_LOCK,
                 activeSheet = ActiveSheet.NONE,
-                isClockSelected = false
+                isClockSelected = false,
+                isCreatingNewProfile = false
             )
         }
         repository.saveAsync(updated, newIndex, state.showOnLockScreenEnabled)
@@ -418,6 +506,42 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(activeProfileIndex = clamped) }
         if (state.isLoaded) {
             persistCurrent()
+        }
+    }
+
+    fun deleteProfile(index: Int) {
+        val state = _uiState.value
+        if (state.profiles.size <= 1 || index !in state.profiles.indices) return
+        val removed = state.profiles[index]
+        val updated = state.profiles.toMutableList().apply { removeAt(index) }
+        val nextIndex = when {
+            state.activeProfileIndex > index -> state.activeProfileIndex - 1
+            state.activeProfileIndex >= updated.size -> updated.lastIndex
+            else -> state.activeProfileIndex
+        }.coerceIn(0, updated.lastIndex)
+
+        _uiState.update {
+            it.copy(
+                profiles = updated,
+                activeProfileIndex = nextIndex,
+                snackbarMessage = appContext.getString(R.string.msg_theme_deleted)
+            )
+        }
+        persistCurrent()
+
+        // Safely prune unreferenced local wallpaper/mask files in background
+        viewModelScope.launch(Dispatchers.IO) {
+            removed.hostedAppWidgetIds.forEach { id ->
+                com.example.system.SystemWidgetHost.deleteWidgetId(appContext, id)
+            }
+            val remainingPhotos = updated.mapNotNull { it.customPhotoUri }.toSet()
+            val remainingMasks = updated.mapNotNull { it.depthMaskUri }.toSet()
+            removed.customPhotoUri?.takeIf { it !in remainingPhotos }?.let { uri ->
+                runCatching { CustomWallpaperStore.resolveLocalFile(uri)?.delete() }
+            }
+            removed.depthMaskUri?.takeIf { it !in remainingMasks }?.let { uri ->
+                runCatching { CustomWallpaperStore.resolveLocalFile(uri)?.delete() }
+            }
         }
     }
 
@@ -471,12 +595,17 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
             persistCurrent()
             return
         }
-        val updated = state.profiles.toMutableList().apply {
-            if (state.activeProfileIndex in indices) set(state.activeProfileIndex, draft)
+        val updated = if (state.profiles.isEmpty()) {
+            listOf(draft)
+        } else {
+            val safeIdx = state.activeProfileIndex.coerceIn(0, state.profiles.lastIndex)
+            state.profiles.toMutableList().apply { set(safeIdx, draft) }
         }
+        val nextIdx = state.activeProfileIndex.coerceIn(0, updated.lastIndex)
         _uiState.update {
             it.copy(
                 profiles = updated,
+                activeProfileIndex = nextIdx,
                 draftProfile = null,
                 screen = AppScreen.LIVE_LOCK,
                 activeSheet = ActiveSheet.NONE,
@@ -505,6 +634,11 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
             val currentDraft = state.draftProfile ?: state.activeProfile
             state.copy(draftProfile = transform(currentDraft))
         }
+    }
+
+    fun renameDraftTheme(title: String) = updateDraft {
+        val clean = title.take(28)
+        it.copy(title = clean)
     }
 
     fun setClockFont(font: ClockFontStyle) = updateDraft { it.copy(fontStyle = font) }
@@ -620,12 +754,21 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectDraftPresetWallpaper(preset: PresetWallpaper) {
         updateDraft {
+            val nextTitle = if (it.title == it.preset.title || it.title == "Photo" || it.title.isBlank()) {
+                preset.title
+            } else {
+                it.title
+            }
             it.copy(
+                title = nextTitle,
                 presetId = preset.id,
                 customPhotoUri = null,
                 depthMaskUri = null,
                 depthShiftY = 0f,
                 colorArgb = preset.defaultClockArgb,
+                isAdaptiveColor = preset.family == ThemeFamily.IOS27 ||
+                    preset == PresetWallpaper.DEPTH_LAKE ||
+                    preset == PresetWallpaper.DEPTH_MILKYWAY,
                 depthEffectEnabled = false
             )
         }
@@ -668,14 +811,16 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun importPhotoIntoDraft(uri: Uri) {
+    fun importPhotoIntoDraft(uri: Uri, autoDetectDepth: Boolean = false) {
         viewModelScope.launch {
             val permanentUri = CustomWallpaperStore.importPhotoToAppStorage(appContext, uri)
             if (permanentUri.isNullOrBlank()) {
                 showMessage(appContext.getString(R.string.msg_photo_import_failed))
                 return@launch
             }
-            val updatedDraft = (_uiState.value.draftProfile ?: _uiState.value.activeProfile).copy(
+            val current = _uiState.value.draftProfile ?: _uiState.value.activeProfile
+            val updatedDraft = current.copy(
+                title = if (current.title == current.preset.title) "Photo" else current.title,
                 customPhotoUri = permanentUri,
                 depthMaskUri = null,
                 depthShiftY = 0f,
@@ -683,6 +828,9 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
             )
             _uiState.update {
                 it.copy(draftProfile = updatedDraft, isGeneratingDepth = false)
+            }
+            if (autoDetectDepth) {
+                detectDepthMaskForDraft(silentIfSuccess = false)
             }
         }
     }
@@ -713,19 +861,43 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setFocusMode(mode: FocusMode) {
+        if (!appContext.isDndPolicyAccessGranted()) {
+            _uiState.update {
+                it.copy(
+                    hasDndAccess = false,
+                    snackbarMessage = appContext.getString(R.string.msg_dnd_permission_needed)
+                )
+            }
+            appContext.launchDndPolicyAccessSettings()
+            return
+        }
+
+        val applied = appContext.applySystemFocusMode(mode)
+        val systemNow = if (applied) mode else appContext.readSystemFocusMode()
         val state = _uiState.value
         if (state.screen == AppScreen.CUSTOMIZE || state.screen == AppScreen.CREATE_THEME) {
             updateDraft { it.copy(focusMode = mode) }
+            _uiState.update { it.copy(hasDndAccess = true, systemFocusMode = systemNow) }
         } else {
             val updated = state.profiles.toMutableList().apply {
                 if (state.activeProfileIndex in indices) {
                     set(state.activeProfileIndex, get(state.activeProfileIndex).copy(focusMode = mode))
                 }
             }
-            _uiState.update { it.copy(profiles = updated) }
+            _uiState.update {
+                it.copy(
+                    profiles = updated,
+                    hasDndAccess = true,
+                    systemFocusMode = systemNow
+                )
+            }
             persistCurrent()
         }
         closeSheet()
+    }
+
+    fun openDndPolicyAccessSettings() {
+        appContext.launchDndPolicyAccessSettings()
     }
 
     fun addPresetToCollection(preset: PresetWallpaper) {
@@ -742,22 +914,18 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
             activeWidgets = emptyList(),
             isAdaptiveColor = preset.family == ThemeFamily.IOS27 || preset == PresetWallpaper.DEPTH_LAKE || preset == PresetWallpaper.DEPTH_MILKYWAY
         )
-        val updated = _uiState.value.profiles + newProfile
-        val newIndex = updated.lastIndex
         _uiState.update {
             it.copy(
-                profiles = updated,
-                activeProfileIndex = newIndex,
                 activeSheet = ActiveSheet.NONE,
                 screen = AppScreen.CUSTOMIZE,
                 draftProfile = newProfile,
-                isClockSelected = true
+                isClockSelected = true,
+                isCreatingNewProfile = true
             )
         }
-        persistCurrent()
     }
 
-    fun addCustomPhotoToCollection(uri: Uri) {
+    fun addCustomPhotoToCollection(uri: Uri, autoDetectDepth: Boolean = false) {
         viewModelScope.launch {
             val permanentUri = CustomWallpaperStore.importPhotoToAppStorage(appContext, uri)
             if (permanentUri.isNullOrBlank()) {
@@ -765,7 +933,7 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
             val newProfile = LockScreenProfile(
-                title = "Photo",
+                title = if (autoDetectDepth) "Depth Photo" else "Photo",
                 presetId = PresetWallpaper.IOS27_ORBS.id,
                 customPhotoUri = permanentUri,
                 depthMaskUri = null,
@@ -785,6 +953,9 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                         isClockSelected = true,
                         isCreatingNewProfile = true
                     )
+                }
+                if (autoDetectDepth) {
+                    detectDepthMaskForDraft(silentIfSuccess = false)
                 }
                 return@launch
             }
@@ -809,6 +980,9 @@ class LockScreenViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
             repository.saveAsync(updated, newIndex, savedOverlay)
+            if (autoDetectDepth) {
+                detectDepthMaskForDraft(silentIfSuccess = false)
+            }
         }
     }
 

@@ -34,7 +34,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -145,11 +147,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val pendingPhotoPickMode = remember { mutableStateOf(PhotoPickMode.COLLECTION) }
                 val photoPickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.PickVisualMedia()
                 ) { uri ->
                     if (uri != null) {
-                        vm.addCustomPhotoToCollection(uri)
+                        when (pendingPhotoPickMode.value) {
+                            PhotoPickMode.COLLECTION -> vm.addCustomPhotoToCollection(uri, autoDetectDepth = false)
+                            PhotoPickMode.COLLECTION_DEPTH -> vm.addCustomPhotoToCollection(uri, autoDetectDepth = true)
+                            PhotoPickMode.DRAFT -> vm.importPhotoIntoDraft(uri, autoDetectDepth = false)
+                            PhotoPickMode.DRAFT_DEPTH -> vm.importPhotoIntoDraft(uri, autoDetectDepth = true)
+                        }
                     }
                 }
 
@@ -218,10 +226,13 @@ class MainActivity : ComponentActivity() {
                                 onSelectIndex = vm::selectCollectionIndex,
                                 onOpenLive = vm::openLiveLock,
                                 onOpenCustomize = vm::openCustomize,
+                                onDeleteProfile = vm::deleteProfile,
                                 onOpenSheet = vm::openSheet,
                                 onCloseSheet = vm::closeSheet,
                                 onSetFocusMode = vm::setFocusMode,
+                                onRequestDndAccess = vm::openDndPolicyAccessSettings,
                                 onPickDevicePhoto = {
+                                    pendingPhotoPickMode.value = PhotoPickMode.COLLECTION
                                     photoPickerLauncher.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
@@ -240,7 +251,12 @@ class MainActivity : ComponentActivity() {
                             AppScreen.CREATE_THEME -> CreateThemeScreen(
                                 state = state,
                                 onCancel = vm::closeCreateTheme,
-                                onPickPhoto = {
+                                onPickPhoto = { autoDetectDepth ->
+                                    pendingPhotoPickMode.value = if (autoDetectDepth) {
+                                        PhotoPickMode.COLLECTION_DEPTH
+                                    } else {
+                                        PhotoPickMode.COLLECTION
+                                    }
                                     photoPickerLauncher.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
@@ -273,6 +289,26 @@ class MainActivity : ComponentActivity() {
                                 onToggleDoubleColor = vm::toggleDoubleColor,
                                 onToggleSplitWidgetGrid = vm::toggleSplitWidgetGrid,
                                 onResetLayoutPositions = vm::resetLayoutPositions,
+                                onRenameTheme = vm::renameDraftTheme,
+                                onSelectDraftPreset = vm::selectDraftPresetWallpaper,
+                                onPickDraftPhoto = { autoDetectDepth ->
+                                    pendingPhotoPickMode.value = if (autoDetectDepth) {
+                                        PhotoPickMode.DRAFT_DEPTH
+                                    } else {
+                                        PhotoPickMode.DRAFT
+                                    }
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onDetectDepthMask = { vm.detectDepthMaskForDraft(silentIfSuccess = false) },
+                                onDepthShiftChange = vm::setDepthShiftY,
+                                onSelectTone = vm::setBackdropTone,
+                                onSelectDateStyle = vm::setDateHeaderStyle,
+                                onToggleSquircleWidgets = vm::toggleSquircleWidgets,
+                                onToggleBatteryInDateRow = vm::toggleShowBatteryInDateRow,
+                                onToggleShowMusicWidget = vm::toggleShowMusicWidget,
+                                onToggleShowNotificationPill = vm::toggleShowNotificationPill,
                                 onWeightChange = vm::setFontWeightFraction,
                                 onOpacityChange = vm::setGlassOpacity,
                                 onToggleDepth = vm::toggleDepthEffect,
@@ -309,6 +345,7 @@ class MainActivity : ComponentActivity() {
                                 onRemoveSystemWidget = vm::removeHostedWidgetId,
                                 onSetShortcut = vm::setShortcut,
                                 onSetFocusMode = vm::setFocusMode,
+                                onRequestDndAccess = vm::openDndPolicyAccessSettings,
                                 onTriggerShortcut = vm::triggerShortcut,
                                 onTriggerWidget = vm::triggerWidgetAction,
                                 onToggleOverlayLock = requestToggleOverlay,
@@ -321,7 +358,9 @@ class MainActivity : ComponentActivity() {
                                 onToggleHideLauncher = vm::setHideFromHomeScreen,
                                 onOpenMediaApp = { NotificationMediaHub.openMediaApp(this@MainActivity) },
                                 onOpenAudioOutput = { NotificationMediaHub.openAudioOutput(this@MainActivity) },
-                                onOpenNotification = { item -> NotificationMediaHub.openNotification(item) }
+                                onOpenNotification = { item -> NotificationMediaHub.openNotification(item) },
+                                onTapBatteryCharging = vm::triggerChargingOverlayReplay,
+                                onDismissChargingOverlay = vm::dismissChargingOverlay
                             )
                         }
                     }
@@ -383,6 +422,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        unlockController.stopSilentFingerprintListener()
         SystemWidgetHost.stopListening(this)
         vm.setTelemetryActive(false)
         CustomWallpaperStore.trimCaches(clearAll = false)
@@ -470,6 +510,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun armSilentFingerprintIfReady() {
+        if (isFinishing || isDestroyed) return
+        val isInteractive = getSystemService(PowerManager::class.java)?.isInteractive == true
+        if (!isInteractive) {
+            unlockController.stopSilentFingerprintListener()
+            return
+        }
         if (vm.uiState.value.screen == AppScreen.LIVE_LOCK &&
             vm.uiState.value.activeSheet == ActiveSheet.NONE &&
             unlockController.isDeviceSecure &&
@@ -545,12 +591,14 @@ class MainActivity : ComponentActivity() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(lockStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(lockStateReceiver, filter)
-        }
-        isLockStateReceiverRegistered = true
+        isLockStateReceiverRegistered = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(lockStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(lockStateReceiver, filter)
+            }
+            true
+        }.getOrDefault(false)
     }
 
     @Suppress("DEPRECATION")
@@ -560,5 +608,12 @@ class MainActivity : ComponentActivity() {
         } else {
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
         }
+    }
+
+    private enum class PhotoPickMode {
+        COLLECTION,
+        COLLECTION_DEPTH,
+        DRAFT,
+        DRAFT_DEPTH
     }
 }

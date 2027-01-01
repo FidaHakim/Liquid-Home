@@ -124,13 +124,14 @@ object NotificationMediaHub {
     }
 
     internal fun detachListener(service: LiquidGlassNotificationListener) {
-        if (listenerRef?.get() === service) {
+        val current = listenerRef?.get()
+        if (current === service || current == null) {
             listenerRef = null
+            _listenerConnected.value = false
+            activeController = null
+            _mediaState.value = null
+            _notifications.value = emptyList()
         }
-        _listenerConnected.value = false
-        activeController = null
-        _mediaState.value = null
-        _notifications.value = emptyList()
     }
 
     /**
@@ -223,7 +224,10 @@ object NotificationMediaHub {
                 activeState == PlaybackState.STATE_BUFFERING ||
                 activeState == PlaybackState.STATE_SKIPPING_TO_NEXT ||
                 activeState == PlaybackState.STATE_SKIPPING_TO_PREVIOUS
-            if (!isStillActive && activeController?.sessionToken == controller.sessionToken) {
+            val sameActive = runCatching {
+                activeController?.sessionToken == controller.sessionToken
+            }.getOrDefault(false)
+            if (!isStillActive && sameActive) {
                 _mediaState.value = null
             }
             return
@@ -249,7 +253,7 @@ object NotificationMediaHub {
                 ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         }.getOrNull() ?: fallback?.art
 
-        val safeArt = rawArt?.let { toSafeSoftwareBitmap(it, maxEdge = 160) }
+        val safeArt = rawArt?.let { toSafeSoftwareBitmap(it, maxEdge = 512) }
         val duration = (metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
         val pos = (pb?.position ?: 0L).coerceAtLeast(0L)
         val isPlaying = pb?.state == PlaybackState.STATE_PLAYING ||
@@ -258,9 +262,9 @@ object NotificationMediaHub {
             pb?.state == PlaybackState.STATE_REWINDING
 
         val resolvedAppIcon = if (pkg.isNotBlank()) {
-            resolveAppIcon(context, pkg) ?: fallback?.appSmallIcon?.let { toSafeSoftwareBitmap(it, maxEdge = 64) }
+            resolveAppIcon(context, pkg) ?: fallback?.appSmallIcon?.let { toSafeSoftwareBitmap(it, maxEdge = 96) }
         } else {
-            fallback?.appSmallIcon?.let { toSafeSoftwareBitmap(it, maxEdge = 64) }
+            fallback?.appSmallIcon?.let { toSafeSoftwareBitmap(it, maxEdge = 96) }
         }
 
         val prev = _mediaState.value
@@ -675,7 +679,8 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
         // Merge MediaSessionManager controllers + notification-embedded MediaSession.Tokens
         val merged = linkedMapOf<MediaSession.Token, MediaController>()
         for (ctrl in fromManager) {
-            merged[ctrl.sessionToken] = ctrl
+            val token = runCatching { ctrl.sessionToken }.getOrNull() ?: continue
+            merged[token] = ctrl
         }
         for ((token, _) in mediaFallbacks) {
             if (!merged.containsKey(token)) {
@@ -729,11 +734,13 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
             st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING
         } ?: candidates.firstOrNull { ctrl ->
             val meta = runCatching { ctrl.metadata }.getOrNull()
+            val token = runCatching { ctrl.sessionToken }.getOrNull()
             val hasMetaTitle = !meta?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank() ||
                 !meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE).isNullOrBlank()
-            hasMetaTitle || !mediaFallbacks[ctrl.sessionToken]?.title.isNullOrBlank()
+            hasMetaTitle || (token != null && !mediaFallbacks[token]?.title.isNullOrBlank())
         } ?: candidates.firstOrNull { ctrl ->
-            mediaFallbacks.containsKey(ctrl.sessionToken)
+            val token = runCatching { ctrl.sessionToken }.getOrNull()
+            token != null && mediaFallbacks.containsKey(token)
         }
 
         if (chosen == null) {
@@ -742,9 +749,10 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
             return
         }
 
-        val fallback = mediaFallbacks[chosen.sessionToken]
-        val changed = selectedToken != chosen.sessionToken
-        selectedToken = chosen.sessionToken
+        val chosenToken = runCatching { chosen.sessionToken }.getOrNull()
+        val fallback = chosenToken?.let { mediaFallbacks[it] }
+        val changed = selectedToken != chosenToken
+        selectedToken = chosenToken
         if (changed) {
             NotificationMediaHub.setActiveMediaController(applicationContext, chosen, fallback)
         } else {
@@ -778,21 +786,21 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
         }.getOrNull()
     }
 
-    private fun extractTitle(extras: Bundle?, notification: Notification): String? {
+    private fun extractTitle(extras: Bundle?, notification: Notification): String? = runCatching {
         val primary = extras?.let {
             it.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { s -> s.isNotBlank() }
                 ?: it.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.takeIf { s -> s.isNotBlank() }
                 ?: it.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.takeIf { s -> s.isNotBlank() }
         }
-        if (!primary.isNullOrBlank()) return primary
+        if (!primary.isNullOrBlank()) return@runCatching primary
         val pubExtras = notification.publicVersion?.extras
-        return pubExtras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }
-    }
+        pubExtras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }
+    }.getOrNull()
 
-    private fun extractText(extras: Bundle?, notification: Notification): String? {
+    private fun extractText(extras: Bundle?, notification: Notification): String? = runCatching {
         if (extras != null) {
-            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
-            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return@runCatching it }
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return@runCatching it }
 
             // MessagingStyle notifications (WhatsApp, Telegram, Messages, Instagram)
             val messages = runCatching {
@@ -806,18 +814,18 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
             val lastMsgText = messages?.lastOrNull()?.let { p ->
                 (p as? Bundle)?.getCharSequence("text")?.toString()?.takeIf { it.isNotBlank() }
             }
-            if (!lastMsgText.isNullOrBlank()) return lastMsgText
+            if (!lastMsgText.isNullOrBlank()) return@runCatching lastMsgText
 
             // InboxStyle notifications (Gmail, bundled chats)
-            val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-            lines?.lastOrNull { !it.isNullOrBlank() }?.toString()?.let { return it }
+            val lines = runCatching { extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES) }.getOrNull()
+            lines?.lastOrNull { !it.isNullOrBlank() }?.toString()?.let { return@runCatching it }
 
-            extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
+            extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return@runCatching it }
         }
-        notification.tickerText?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
-        return notification.publicVersion?.extras
+        notification.tickerText?.toString()?.takeIf { it.isNotBlank() }?.let { return@runCatching it }
+        notification.publicVersion?.extras
             ?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }
-    }
+    }.getOrNull()
 
     private fun extractMediaArt(context: Context, notification: Notification, extras: Bundle): Bitmap? {
         val pic = runCatching {
@@ -828,32 +836,38 @@ class LiquidGlassNotificationListener : NotificationListenerService() {
                 extras.getParcelable<Bitmap>(Notification.EXTRA_PICTURE)
             }
         }.getOrNull()
-        if (pic != null && !pic.isRecycled) return pic
+        if (pic != null && !pic.isRecycled) {
+            return NotificationMediaHub.toSafeSoftwareBitmap(pic, maxEdge = 512)
+        }
 
         val largeIconObj: Icon? = runCatching { notification.getLargeIcon() }.getOrNull()
         if (largeIconObj != null) {
             val loaded = runCatching { largeIconObj.loadDrawable(context) }.getOrNull()
             if (loaded is BitmapDrawable && loaded.bitmap != null && !loaded.bitmap.isRecycled) {
-                return loaded.bitmap
+                return NotificationMediaHub.toSafeSoftwareBitmap(loaded.bitmap, maxEdge = 512)
             } else if (loaded != null) {
-                val bmp = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(bmp)
-                loaded.setBounds(0, 0, 160, 160)
-                loaded.draw(canvas)
-                return bmp
+                return runCatching {
+                    val bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bmp)
+                    loaded.setBounds(0, 0, 512, 512)
+                    loaded.draw(canvas)
+                    bmp
+                }.getOrNull()
             }
         }
         @Suppress("DEPRECATION")
-        return notification.largeIcon?.takeIf { !it.isRecycled }
+        return notification.largeIcon?.takeIf { !it.isRecycled }?.let {
+            NotificationMediaHub.toSafeSoftwareBitmap(it, maxEdge = 512)
+        }
     }
 
     private fun extractSmallIconBitmap(context: Context, notification: Notification): Bitmap? {
         val iconObj: Icon = runCatching { notification.smallIcon }.getOrNull() ?: return null
         val loaded = runCatching { iconObj.loadDrawable(context) }.getOrNull() ?: return null
         return runCatching {
-            val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            loaded.setBounds(8, 8, 56, 56)
+            loaded.setBounds(12, 12, 84, 84)
             loaded.draw(canvas)
             bmp
         }.getOrNull()

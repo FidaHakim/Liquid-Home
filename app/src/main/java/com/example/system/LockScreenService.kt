@@ -52,7 +52,10 @@ class LockScreenService : Service() {
                     if (pm?.isInteractive == true && km?.isDeviceSecure == true && km.isKeyguardLocked == false) {
                         return
                     }
+                    if ((now - lastScreenOffAtMs) < 900L) return
                     lastScreenOffAtMs = now
+                    com.example.data.CustomWallpaperStore.trimCaches(clearAll = false)
+                    NotificationMediaHub.trimCaches(clearIcons = false)
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     if (pm?.isInteractive != true) return

@@ -32,12 +32,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +66,7 @@ import com.example.model.PresetWallpaper
 import com.example.model.WidgetDockPosition
 import com.example.system.formatNumeralString
 import com.example.ui.components.AddCollectionSheet
+import com.example.ui.components.ColorOsWidgetColumn1x4
 import com.example.ui.components.ColorOsWidgetGrid2x2
 import com.example.ui.components.FocusModeSheet
 import com.example.ui.components.GlassCircleButton
@@ -80,9 +88,11 @@ fun CollectionsScreen(
     onSelectIndex: (Int) -> Unit,
     onOpenLive: (Int) -> Unit,
     onOpenCustomize: (Int) -> Unit,
+    onDeleteProfile: (Int) -> Unit,
     onOpenSheet: (ActiveSheet) -> Unit,
     onCloseSheet: () -> Unit,
     onSetFocusMode: (FocusMode) -> Unit,
+    onRequestDndAccess: () -> Unit,
     onPickDevicePhoto: () -> Unit,
     onAddPreset: (PresetWallpaper) -> Unit,
     onToggleOverlayLock: (Boolean) -> Unit,
@@ -96,6 +106,7 @@ fun CollectionsScreen(
     modifier: Modifier = Modifier
 ) {
     val profiles = state.profiles
+    var deleteDialogIndex by remember { mutableStateOf<Int?>(null) }
     val pagerState = rememberPagerState(
         initialPage = state.activeProfileIndex.coerceIn(0, (profiles.size - 1).coerceAtLeast(0)),
         pageCount = { profiles.size + 1 }
@@ -133,25 +144,40 @@ fun CollectionsScreen(
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar: centered COLLECTIONS title + subtle right Lock setup button
+            // Top bar: centered COLLECTIONS + active theme title & Lock setup button
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Text(
-                    text = if (pagerState.currentPage == profiles.size) {
-                        stringResource(R.string.label_add_new)
-                    } else {
-                        stringResource(R.string.label_collections)
-                    },
-                    color = Color.White,
-                    fontFamily = OutfitFont,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.4.sp,
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = if (pagerState.currentPage == profiles.size) {
+                            stringResource(R.string.label_add_new)
+                        } else {
+                            stringResource(R.string.label_collections)
+                        },
+                        color = Color.White,
+                        fontFamily = OutfitFont,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp
+                    )
+                    val activeTitle = profiles.getOrNull(pagerState.currentPage)?.title
+                    if (pagerState.currentPage < profiles.size && !activeTitle.isNullOrBlank()) {
+                        Text(
+                            text = activeTitle,
+                            color = Color.White.copy(alpha = 0.62f),
+                            fontFamily = OutfitFont,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
                 GlassCircleButton(
                     icon = Icons.Rounded.Lock,
                     contentDescription = stringResource(R.string.cd_lock_setup),
@@ -278,7 +304,8 @@ fun CollectionsScreen(
                             val cardWPx = with(density) { cardW.toPx() }
                             val cardHPx = with(density) { cardH.toPx() }
                             val isSplitCard = profile.clockLayoutMode.isLeftSplit
-                            val useGrid2x2Card = profile.useSplitWidgetGrid || isSplitCard
+                            val showColumn1x4Card = isSplitCard && !profile.useSplitWidgetGrid
+                            val useGrid2x2Card = profile.useSplitWidgetGrid
                             WallpaperWithDepthLayer(
                                 profile = profile,
                                 isCardPreview = true,
@@ -383,7 +410,23 @@ fun CollectionsScreen(
                                     }
                                 },
                                 overlayContent = {
-                                    if (useGrid2x2Card && profile.activeWidgets.isNotEmpty()) {
+                                    if (showColumn1x4Card && profile.activeWidgets.isNotEmpty()) {
+                                        ColorOsWidgetColumn1x4(
+                                            widgets = profile.activeWidgets,
+                                            telemetry = state.telemetry,
+                                            tileSize = 26.dp,
+                                            spacing = 4.dp,
+                                            darkInk = profile.preset.darkHeaderInk,
+                                            onWidgetClick = { onOpenLive(page) },
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(end = 12.dp, top = cardH * 0.175f)
+                                                .graphicsLayer {
+                                                    translationX = cardWPx * profile.widgetOffsetXFraction
+                                                    translationY = cardHPx * profile.widgetOffsetYFraction
+                                                }
+                                        )
+                                    } else if (useGrid2x2Card && profile.activeWidgets.isNotEmpty()) {
                                         ColorOsWidgetGrid2x2(
                                             widgets = profile.activeWidgets,
                                             telemetry = state.telemetry,
@@ -435,14 +478,19 @@ fun CollectionsScreen(
                                             .align(Alignment.BottomCenter)
                                             .padding(bottom = 20.dp)
                                     ) {
+                                        val effectiveFocus = if (state.hasDndAccess && page == state.activeProfileIndex) {
+                                            state.systemFocusMode
+                                        } else {
+                                            profile.focusMode
+                                        }
                                         GlassPillButton(
-                                            text = if (profile.focusMode == FocusMode.NONE) {
+                                            text = if (effectiveFocus == FocusMode.NONE) {
                                                 stringResource(R.string.label_focus)
                                             } else {
-                                                profile.focusMode.label
+                                                effectiveFocus.label
                                             },
                                             leadingIcon = Icons.Rounded.Link,
-                                            darkStyle = profile.focusMode == FocusMode.NONE,
+                                            darkStyle = effectiveFocus == FocusMode.NONE,
                                             onClick = {
                                                 onSelectIndex(page)
                                                 onOpenSheet(ActiveSheet.FOCUS_MODE)
@@ -491,7 +539,18 @@ fun CollectionsScreen(
                 horizontalArrangement = Arrangement.Center
             ) {
                 if (pagerState.currentPage < profiles.size) {
-                    Spacer(modifier = Modifier.width(62.dp))
+                    if (profiles.size > 1) {
+                        GlassCircleButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(R.string.cd_delete_theme),
+                            onClick = { deleteDialogIndex = pagerState.currentPage },
+                            visualSize = 46.dp,
+                            testTag = "collections_delete_button"
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.size(48.dp))
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
                     GlassPillButton(
                         text = stringResource(R.string.label_customize),
                         onClick = { onOpenCustomize(pagerState.currentPage) },
@@ -529,6 +588,9 @@ fun CollectionsScreen(
         ) {
             FocusModeSheet(
                 currentMode = state.activeProfile.focusMode,
+                systemMode = state.systemFocusMode,
+                hasDndAccess = state.hasDndAccess,
+                onRequestDndAccess = onRequestDndAccess,
                 onSelect = onSetFocusMode,
                 onClose = onCloseSheet
             )
@@ -569,6 +631,61 @@ fun CollectionsScreen(
                 onOpenSecuritySettings = onOpenSecuritySettings,
                 onToggleHideLauncher = onToggleHideLauncher,
                 onClose = onCloseSheet
+            )
+        }
+
+        val pendingDeleteIdx = deleteDialogIndex
+        val pendingDeleteProfile = pendingDeleteIdx?.let { profiles.getOrNull(it) }
+        if (pendingDeleteIdx != null && pendingDeleteProfile != null) {
+            AlertDialog(
+                onDismissRequest = { deleteDialogIndex = null },
+                containerColor = Color(0xFF1F1D26),
+                titleContentColor = Color.White,
+                textContentColor = Color.White.copy(alpha = 0.82f),
+                title = {
+                    Text(
+                        text = stringResource(R.string.label_delete_theme),
+                        fontFamily = OutfitFont,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(
+                            R.string.label_delete_theme_confirm,
+                            pendingDeleteProfile.title.ifBlank { stringResource(R.string.label_theme_name_placeholder) }
+                        ),
+                        fontFamily = OutfitFont
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onDeleteProfile(pendingDeleteIdx)
+                            deleteDialogIndex = null
+                        },
+                        modifier = Modifier.testTag("confirm_delete_theme")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.label_delete),
+                            color = Color(0xFFFF5F56),
+                            fontFamily = OutfitFont,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { deleteDialogIndex = null },
+                        modifier = Modifier.testTag("cancel_delete_theme")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.label_cancel),
+                            color = Color.White.copy(alpha = 0.86f),
+                            fontFamily = OutfitFont
+                        )
+                    }
+                }
             )
         }
     }

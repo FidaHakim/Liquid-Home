@@ -3,6 +3,9 @@
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault"
     android:canPerformGestures="false"
+    android:canRequestFilterKeyEvents="false"
+    android:canRequestTouchExplorationMode="false"
     android:canRetrieveWindowContent="false"
     android:description="@string/accessibility_screen_off_desc"
+    android:isAccessibilityTool="false"
     android:notificationTimeout="100" />

@@ -72,7 +72,9 @@ class LockScreenUnlockController(private val activity: Activity) {
                         } else {
                             HapticFeedbackConstants.LONG_PRESS
                         }
-                        activity.window.decorView.performHapticFeedback(feedback)
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            runCatching { activity.window.decorView.performHapticFeedback(feedback) }
+                        }
                         dismissKeyguardAfterAuth(onAuthenticated)
                     }
 
@@ -82,7 +84,9 @@ class LockScreenUnlockController(private val activity: Activity) {
                         } else {
                             HapticFeedbackConstants.CLOCK_TICK
                         }
-                        activity.window.decorView.performHapticFeedback(feedback)
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            runCatching { activity.window.decorView.performHapticFeedback(feedback) }
+                        }
                         onRetryHaptic()
                     }
 
@@ -99,16 +103,19 @@ class LockScreenUnlockController(private val activity: Activity) {
     }
 
     private fun dismissKeyguardAfterAuth(onUnlocked: () -> Unit) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val km = keyguardManager
         if (km != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km.isKeyguardLocked) {
-            km.requestDismissKeyguard(
-                activity,
-                object : KeyguardManager.KeyguardDismissCallback() {
-                    override fun onDismissSucceeded() = onUnlocked()
-                    override fun onDismissCancelled() = Unit
-                    override fun onDismissError() = onUnlocked()
-                }
-            )
+            runCatching {
+                km.requestDismissKeyguard(
+                    activity,
+                    object : KeyguardManager.KeyguardDismissCallback() {
+                        override fun onDismissSucceeded() = onUnlocked()
+                        override fun onDismissCancelled() = Unit
+                        override fun onDismissError() = onUnlocked()
+                    }
+                )
+            }.onFailure { onUnlocked() }
         } else {
             onUnlocked()
         }
@@ -123,20 +130,26 @@ class LockScreenUnlockController(private val activity: Activity) {
         onCancelled: () -> Unit
     ) {
         stopSilentFingerprintListener()
+        if (activity.isFinishing || activity.isDestroyed) {
+            onCancelled()
+            return
+        }
         val km = keyguardManager
         if (km == null || !km.isDeviceSecure) {
             onUnlocked()
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            km.requestDismissKeyguard(
-                activity,
-                object : KeyguardManager.KeyguardDismissCallback() {
-                    override fun onDismissSucceeded() = onUnlocked()
-                    override fun onDismissCancelled() = onCancelled()
-                    override fun onDismissError() = onCancelled()
-                }
-            )
+            runCatching {
+                km.requestDismissKeyguard(
+                    activity,
+                    object : KeyguardManager.KeyguardDismissCallback() {
+                        override fun onDismissSucceeded() = onUnlocked()
+                        override fun onDismissCancelled() = onCancelled()
+                        override fun onDismissError() = onCancelled()
+                    }
+                )
+            }.onFailure { onCancelled() }
         } else {
             @Suppress("DEPRECATION")
             val intent = km.createConfirmDeviceCredentialIntent(null, null)

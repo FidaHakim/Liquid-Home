@@ -111,7 +111,9 @@ import com.example.model.LockScreenProfile
 import com.example.model.LockWidgetType
 import com.example.model.PresetWallpaper
 import com.example.model.ShortcutAction
+import com.example.system.ThermalPowerMode
 import com.example.system.rememberSpatialParallaxOffset
+import com.example.system.rememberThermalPowerMode
 import com.example.ui.theme.ActiveGreen
 import com.example.ui.theme.OutfitFont
 import com.example.ui.theme.SwatchRosePearl
@@ -436,11 +438,13 @@ fun WallpaperWithDepthLayer(
     modifier: Modifier = Modifier,
     depthEnabledOverride: Boolean? = null,
     isCardPreview: Boolean = false,
+    isChargingOverlayVisible: Boolean = false,
     topDateContent: @Composable BoxScope.() -> Unit = {},
     clockContent: @Composable BoxScope.() -> Unit,
     overlayContent: @Composable BoxScope.() -> Unit = {}
 ) {
     val context = LocalContext.current
+    val powerMode by rememberThermalPowerMode()
     val depthEnabled = depthEnabledOverride ?: profile.depthEffectEnabled
     val directMaskFile = remember(profile.depthMaskUri) {
         CustomWallpaperStore.resolveLocalFile(profile.depthMaskUri)
@@ -468,9 +472,9 @@ fun WallpaperWithDepthLayer(
         DepthWaveCrestShape(crestOffsetRatio = profile.depthShiftY.coerceIn(-0.22f, 0.25f))
     }
 
-    // Real 3D Spatial Scene parallax driven by hardware gravity/accelerometer (ONLY when RESUMED!)
-    // Read offsetState.value strictly inside graphicsLayer so tilt runs in the draw phase with ZERO recompositions!
-    val parallaxEnabled = !isCardPreview && profile.spatialParallaxEnabled
+    // Real 3D Spatial Scene parallax driven by adaptive idle-sleeping gravity sensor.
+    // Reads offsetState.value strictly inside graphicsLayer so tilt runs in the draw phase with ZERO recompositions!
+    val parallaxEnabled = !isCardPreview && powerMode != ThermalPowerMode.CRITICAL && profile.spatialParallaxEnabled
     val parallaxOffsetState = rememberSpatialParallaxOffset(enabled = parallaxEnabled)
 
     // Provide global Liquid Glass Tone + Clarity across every pill/button/widget/card/sheet inside
@@ -552,9 +556,10 @@ fun WallpaperWithDepthLayer(
             .clip(RoundedCornerShape(if (isCardPreview) 30.dp else 0.dp))
     ) {
         // Optional iOS 27 Wallpaper Extend: softly blurred ambient extension filling edge borders behind Fit image
-        if (profile.wallpaperExtendBlur && refractedImage != null) {
+        val refImg = refractedImage
+        if (profile.wallpaperExtendBlur && refImg != null) {
             Image(
-                bitmap = refractedImage!!,
+                bitmap = refImg,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -666,6 +671,7 @@ fun WallpaperWithDepthLayer(
                             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                             .drawWithContent {
                                 drawContent()
+                                if (loadedMask.isRecycled) return@drawWithContent
                                 val shiftPx = size.height * shiftRatio
                                 // Match ContentScale.Crop exactly so the mask aligns pixel-for-pixel with the wallpaper!
                                 val imgW = maskImage.width.toFloat().coerceAtLeast(1f)
@@ -776,16 +782,19 @@ private fun WallpaperImage(
             480 to 960
         } else {
             val dm = context.resources.displayMetrics
-            dm.widthPixels.coerceIn(720, 1440) to dm.heightPixels.coerceIn(1280, 2560)
+            dm.widthPixels.coerceIn(720, 1440) to dm.heightPixels.coerceIn(1280, 3200)
         }
     }
     val request = remember(context, modelData, targetW, targetH, isCardPreview) {
         ImageRequest.Builder(context)
             .data(modelData)
             .size(targetW, targetH)
-            .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+            .bitmapConfig(
+                if (isCardPreview) android.graphics.Bitmap.Config.RGB_565
+                else android.graphics.Bitmap.Config.ARGB_8888
+            )
             .allowHardware(true)
-            .crossfade(!isCardPreview && !profile.customPhotoUri.isNullOrBlank())
+            .crossfade(if (isCardPreview) 140 else 220)
             .build()
     }
     AsyncImage(
@@ -859,10 +868,12 @@ fun GlassCircleButton(
     modifier: Modifier = Modifier,
     visualSize: Dp = 50.dp,
     isActive: Boolean = false,
+    warmAmberGlow: Boolean = false,
+    subtleWarmAmber: Boolean = false,
     showMinusBadge: Boolean = false,
     testTag: String = ""
 ) {
-    val tint = if (isActive) Color(0xFF14111E) else Color.White
+    val tint = if (isActive && !warmAmberGlow) Color(0xFF14111E) else Color.White
     val outerSize = if (visualSize < 48.dp) 48.dp else visualSize
 
     Box(
@@ -873,11 +884,37 @@ fun GlassCircleButton(
             .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier),
         contentAlignment = Alignment.Center
     ) {
+        if (isActive && warmAmberGlow) {
+            Box(
+                modifier = Modifier
+                    .size(visualSize + 18.dp)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color(0x99FFB74D),
+                                Color(0x44FF9F0A),
+                                Color.Transparent
+                            )
+                        ),
+                        shape = CircleShape
+                    )
+            )
+        }
         Box(
             modifier = Modifier
                 .size(visualSize)
                 .then(
-                    if (isActive) {
+                    if (isActive && warmAmberGlow) {
+                        Modifier
+                            .shadow(14.dp, CircleShape, ambientColor = Color(0xFFFFB74D).copy(alpha = 0.65f), spotColor = Color(0xFFFF9F0A).copy(alpha = 0.65f))
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(Color(0xF5FFDF9E), Color(0xE0FFA726), Color(0xCCF57C00))
+                                )
+                            )
+                            .border(1.2.dp, Color(0xFFFFF3E0), CircleShape)
+                    } else if (isActive) {
                         Modifier
                             .shadow(10.dp, CircleShape, ambientColor = Color.White.copy(alpha = 0.25f), spotColor = Color.White.copy(alpha = 0.25f))
                             .clip(CircleShape)
@@ -885,6 +922,16 @@ fun GlassCircleButton(
                                 Brush.verticalGradient(listOf(Color(0xFAFFFFFF), Color(0xDCEAF0FF)))
                             )
                             .border(1.1.dp, Color.White, CircleShape)
+                    } else if (subtleWarmAmber) {
+                        Modifier
+                            .shadow(10.dp, CircleShape, ambientColor = Color(0xFFFFB74D).copy(alpha = 0.28f), spotColor = Color(0xFFFF9F0A).copy(alpha = 0.28f))
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(Color(0x99F3C98B), Color(0x66B78548), Color(0x555E4326))
+                                )
+                            )
+                            .border(1.0.dp, Color(0xBBFFE4BC), CircleShape)
                     } else {
                         Modifier.liquidGlassSurface(
                             shape = CircleShape,

@@ -399,7 +399,15 @@ object CustomWallpaperStore {
     private fun fastBoxBlur(src: Bitmap, radius: Int, passes: Int): Bitmap {
         val w = src.width
         val h = src.height
-        val safeRadius = radius.coerceIn(1, min(w, h) / 2 - 1)
+        if (w < 4 || h < 4) return src
+        val isHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && src.config == Bitmap.Config.HARDWARE
+        if (isHardware) {
+            val soft = runCatching { src.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return src
+            return fastBoxBlur(soft, radius, passes).also {
+                if (it !== soft && !soft.isRecycled) soft.recycle()
+            }
+        }
+        val safeRadius = radius.coerceIn(1, (min(w, h) / 2 - 1).coerceAtLeast(1))
         val pix = IntArray(w * h)
         src.getPixels(pix, 0, w, 0, 0, w, h)
         val tmp = IntArray(w * h)

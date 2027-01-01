@@ -6,12 +6,13 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
-import android.os.PowerManager
+import android.os.SystemClock
 import android.view.Display
 import android.view.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
@@ -19,21 +20,27 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.math.abs
 
 /**
- * Real, battery-friendly 3D Spatial Scene parallax driven by Android gravity/accelerometer sensor.
- * - Registers ONLY while the screen is RESUMED, Spatial Parallax is enabled, and Power Saver is OFF.
- * - Caches display rotation instead of querying DisplayManager on every sensor tick.
- * - Uses batched low-overhead sampling (50ms period / 100ms FIFO latency) with deadband filtering.
+ * Full-fluidity 3D Spatial Scene parallax driven by Android gravity/accelerometer sensor
+ * with automatic motion-idle power saving:
+ * - Active in hand: crisp ~30Hz (CONSERVE: ~16Hz) with zero-lag filtering & cached rotation.
+ * - Stationary on a table (>1.5s still): shifts sensor to low-power 140ms batched idle monitor
+ *   with zero UI draw invalidations until movement resumes, then wakes instantly.
+ * - Never turns off Spatial Parallax unless off-screen, paused, or ThermalPowerMode.CRITICAL.
  */
 @Composable
 fun rememberSpatialParallaxOffset(enabled: Boolean): State<Offset> {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val powerMode by rememberThermalPowerMode()
+    val effectiveEnabled = enabled && powerMode != ThermalPowerMode.CRITICAL
+    val conserveMode = powerMode == ThermalPowerMode.CONSERVE
     val offsetState = remember { mutableStateOf(Offset.Zero) }
 
-    DisposableEffect(context, lifecycleOwner, enabled) {
-        if (!enabled) {
+    DisposableEffect(context, lifecycleOwner, effectiveEnabled, conserveMode) {
+        if (!effectiveEnabled) {
             offsetState.value = Offset.Zero
             return@DisposableEffect onDispose { }
         }
@@ -47,11 +54,15 @@ fun rememberSpatialParallaxOffset(enabled: Boolean): State<Offset> {
         }
 
         val displayManager = context.getSystemService(DisplayManager::class.java)
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         var cachedRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
-        var filteredX = 0f
-        var filteredY = 0f
+        var filteredX = offsetState.value.x
+        var filteredY = offsetState.value.y
+        var lastMotionMs = SystemClock.elapsedRealtime()
         var isRegistered = false
+        var isIdleRate = false
+
+        val activePeriodUs = if (conserveMode) 60_000 else 33_000
+        val idlePeriodUs = 140_000
 
         val displayListener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
@@ -63,8 +74,22 @@ fun rememberSpatialParallaxOffset(enabled: Boolean): State<Offset> {
             }
         }
 
-        val listener = object : SensorEventListener {
+        lateinit var listener: SensorEventListener
+
+        fun switchSensorRate(idle: Boolean) {
+            if (!isRegistered || isIdleRate == idle) return
+            sensorManager.unregisterListener(listener)
+            val period = if (idle) idlePeriodUs else activePeriodUs
+            val batch = if (idle) 200_000 else 0
+            isRegistered = runCatching {
+                sensorManager.registerListener(listener, sensor, period, batch)
+            }.getOrDefault(false)
+            isIdleRate = idle
+        }
+
+        listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
+                if (event.values.size < 2) return
                 val rawX = event.values[0]
                 val rawY = event.values[1]
                 val (rotX, rotY) = when (cachedRotation) {
@@ -75,11 +100,26 @@ fun rememberSpatialParallaxOffset(enabled: Boolean): State<Offset> {
                 }
                 val normX = (rotX / 6.5f).coerceIn(-1f, 1f)
                 val normY = ((rotY - 4.2f) / 6.5f).coerceIn(-1f, 1f)
-                val alpha = 0.16f
+                val alpha = if (conserveMode) 0.18f else 0.24f
+                val prevFx = filteredX
+                val prevFy = filteredY
                 filteredX += (normX - filteredX) * alpha
                 filteredY += (normY - filteredY) * alpha
+
+                val nowMs = SystemClock.elapsedRealtime()
+                val deltaMotion = abs(normX - prevFx) + abs(normY - prevFy)
+                if (deltaMotion > 0.014f) {
+                    lastMotionMs = nowMs
+                    if (isIdleRate) {
+                        switchSensorRate(idle = false)
+                    }
+                } else if (!isIdleRate && (nowMs - lastMotionMs) > 1500L) {
+                    switchSensorRate(idle = true)
+                }
+
+                val deadband = if (isIdleRate) 0.016f else 0.006f
                 val cur = offsetState.value
-                if (kotlin.math.abs(cur.x - filteredX) > 0.012f || kotlin.math.abs(cur.y - filteredY) > 0.012f) {
+                if (abs(cur.x - filteredX) > deadband || abs(cur.y - filteredY) > deadband) {
                     offsetState.value = Offset(filteredX, filteredY)
                 }
             }
@@ -89,13 +129,19 @@ fun rememberSpatialParallaxOffset(enabled: Boolean): State<Offset> {
 
         fun registerIfNeeded() {
             if (isRegistered) return
-            if (powerManager?.isPowerSaveMode == true) {
+            if (!ThermalPowerGuard.isScreenInteractive(context)) {
                 offsetState.value = Offset.Zero
                 return
             }
-            cachedRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
-            displayManager?.registerDisplayListener(displayListener, null)
-            isRegistered = sensorManager.registerListener(listener, sensor, 50_000, 100_000)
+            cachedRotation = runCatching {
+                displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            }.getOrNull() ?: Surface.ROTATION_0
+            lastMotionMs = SystemClock.elapsedRealtime()
+            isIdleRate = false
+            runCatching { displayManager?.registerDisplayListener(displayListener, null) }
+            isRegistered = runCatching {
+                sensorManager.registerListener(listener, sensor, activePeriodUs, 0)
+            }.getOrDefault(false)
         }
 
         fun unregisterIfNeeded() {
@@ -103,6 +149,7 @@ fun rememberSpatialParallaxOffset(enabled: Boolean): State<Offset> {
                 sensorManager.unregisterListener(listener)
                 runCatching { displayManager?.unregisterDisplayListener(displayListener) }
                 isRegistered = false
+                isIdleRate = false
             }
         }
 
@@ -111,7 +158,6 @@ fun rememberSpatialParallaxOffset(enabled: Boolean): State<Offset> {
                 Lifecycle.Event.ON_RESUME -> registerIfNeeded()
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     unregisterIfNeeded()
-                    offsetState.value = Offset.Zero
                 }
                 else -> Unit
             }
@@ -125,7 +171,6 @@ fun rememberSpatialParallaxOffset(enabled: Boolean): State<Offset> {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             unregisterIfNeeded()
-            offsetState.value = Offset.Zero
         }
     }
 

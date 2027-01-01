@@ -61,9 +61,22 @@ object LockScreenMirror {
     private const val KEY_FULL_PROFILES_JSON = "full_profiles_backup_json"
     private const val KEY_FULL_PROFILES_PREV_JSON = "full_profiles_backup_prev_json"
     private const val KEY_ACTIVE_INDEX = "full_active_index"
+    private val mirrorWriteLock = Any()
     private const val KEY_MIGRATED_IOS27_CIRCLES_V1 = "migrated_ios27_circular_widgets_v1"
     private const val KEY_MIGRATED_IOS27_TALL_GLASS_V1 = "migrated_ios27_tall_glass_clock_v1"
     private const val KEY_MIGRATED_CLEAN_DEFAULTS_V1 = "migrated_clean_defaults_no_depth_no_widgets_v1"
+
+    fun markAllMigrationsComplete(context: Context) {
+        synchronized(mirrorWriteLock) {
+            runCatching {
+                prefs(context).edit()
+                    .putBoolean(KEY_MIGRATED_IOS27_CIRCLES_V1, true)
+                    .putBoolean(KEY_MIGRATED_IOS27_TALL_GLASS_V1, true)
+                    .putBoolean(KEY_MIGRATED_CLEAN_DEFAULTS_V1, true)
+                    .commit()
+            }
+        }
+    }
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -83,22 +96,24 @@ object LockScreenMirror {
         showOnLockScreen: Boolean
     ): Boolean {
         if (profiles.isEmpty()) return false
-        return runCatching {
-            val sp = prefs(context)
-            val safeIdx = activeIndex.coerceIn(0, profiles.lastIndex)
-            val encodedList = encodeProfilesJson(profiles)
-            val encodedActive = encodeSingleProfile(profiles[safeIdx]).toString()
-            val previousGood = sp.getString(KEY_FULL_PROFILES_JSON, null)
-            val editor = sp.edit()
-                .putString(KEY_FULL_PROFILES_JSON, encodedList)
-                .putInt(KEY_ACTIVE_INDEX, safeIdx)
-                .putString(KEY_ACTIVE_JSON, encodedActive)
-                .putBoolean(KEY_OVERLAY_ENABLED, showOnLockScreen)
-            if (!previousGood.isNullOrBlank() && previousGood != encodedList) {
-                editor.putString(KEY_FULL_PROFILES_PREV_JSON, previousGood)
-            }
-            editor.commit()
-        }.getOrDefault(false)
+        return synchronized(mirrorWriteLock) {
+            runCatching {
+                val sp = prefs(context)
+                val safeIdx = activeIndex.coerceIn(0, profiles.lastIndex)
+                val encodedList = encodeProfilesJson(profiles)
+                val encodedActive = encodeSingleProfile(profiles[safeIdx]).toString()
+                val previousGood = sp.getString(KEY_FULL_PROFILES_JSON, null)
+                val editor = sp.edit()
+                    .putString(KEY_FULL_PROFILES_JSON, encodedList)
+                    .putInt(KEY_ACTIVE_INDEX, safeIdx)
+                    .putString(KEY_ACTIVE_JSON, encodedActive)
+                    .putBoolean(KEY_OVERLAY_ENABLED, showOnLockScreen)
+                if (!previousGood.isNullOrBlank() && previousGood != encodedList) {
+                    editor.putString(KEY_FULL_PROFILES_PREV_JSON, previousGood)
+                }
+                editor.commit()
+            }.getOrDefault(false)
+        }
     }
 
     fun readFullState(context: Context): StoredLockState? {
@@ -180,22 +195,26 @@ object LockScreenMirror {
         if (didMigrate) {
             val appCtx = context.applicationContext
             val persistTask = {
-                writeFullStateSync(
-                    context = appCtx,
-                    profiles = finalState.profiles,
-                    activeIndex = finalState.activeIndex,
-                    showOnLockScreen = finalState.showOnLockScreenEnabled
-                )
-                runCatching {
-                    sp.edit()
-                        .putBoolean(KEY_MIGRATED_IOS27_CIRCLES_V1, true)
-                        .putBoolean(KEY_MIGRATED_IOS27_TALL_GLASS_V1, true)
-                        .putBoolean(KEY_MIGRATED_CLEAN_DEFAULTS_V1, true)
-                        .commit()
+                synchronized(mirrorWriteLock) {
+                    writeFullStateSync(
+                        context = appCtx,
+                        profiles = finalState.profiles,
+                        activeIndex = finalState.activeIndex,
+                        showOnLockScreen = finalState.showOnLockScreenEnabled
+                    )
+                    runCatching {
+                        sp.edit()
+                            .putBoolean(KEY_MIGRATED_IOS27_CIRCLES_V1, true)
+                            .putBoolean(KEY_MIGRATED_IOS27_TALL_GLASS_V1, true)
+                            .putBoolean(KEY_MIGRATED_CLEAN_DEFAULTS_V1, true)
+                            .commit()
+                    }
                 }
             }
             if (persistAsync) {
-                repositoryPersistScope.launch { persistTask() }
+                repositoryPersistScope.launch {
+                    repositorySaveMutex.withLock { persistTask() }
+                }
             } else {
                 persistTask()
             }
@@ -257,7 +276,7 @@ internal fun encodeSingleProfile(p: LockScreenProfile): JSONObject = JSONObject(
     put("clockOffsetXFraction", p.clockOffsetXFraction.safeFiniteDouble(0.0, -0.42f, 0.42f))
     put("clockOffsetYFraction", p.clockOffsetYFraction.safeFiniteDouble(0.0, -0.08f, 0.52f))
     put("widgetOffsetXFraction", p.widgetOffsetXFraction.safeFiniteDouble(0.0, -0.42f, 0.42f))
-    put("widgetOffsetYFraction", p.widgetOffsetYFraction.safeFiniteDouble(0.0, -0.68f, 0.16f))
+    put("widgetOffsetYFraction", p.widgetOffsetYFraction.safeFiniteDouble(0.0, -0.68f, 0.48f))
     put("useSplitWidgetGrid", p.useSplitWidgetGrid)
     put("clockTiltDegrees", p.clockTiltDegrees.safeFiniteDouble(0.0, -20f, 20f))
     put("depthEffectEnabled", p.depthEffectEnabled)
@@ -326,7 +345,7 @@ internal fun decodeSingleProfile(obj: JSONObject): LockScreenProfile {
         clockOffsetXFraction = obj.optDouble("clockOffsetXFraction", 0.0).safeFiniteFloat(0f, -0.42f, 0.42f),
         clockOffsetYFraction = obj.optDouble("clockOffsetYFraction", 0.0).safeFiniteFloat(0f, -0.08f, 0.52f),
         widgetOffsetXFraction = obj.optDouble("widgetOffsetXFraction", 0.0).safeFiniteFloat(0f, -0.42f, 0.42f),
-        widgetOffsetYFraction = obj.optDouble("widgetOffsetYFraction", 0.0).safeFiniteFloat(0f, -0.68f, 0.16f),
+        widgetOffsetYFraction = obj.optDouble("widgetOffsetYFraction", 0.0).safeFiniteFloat(0f, -0.68f, 0.48f),
         useSplitWidgetGrid = obj.optBoolean("useSplitWidgetGrid", false),
         clockTiltDegrees = obj.optDouble("clockTiltDegrees", 0.0).safeFiniteFloat(0f, -20f, 20f),
         depthEffectEnabled = obj.optBoolean("depthEffectEnabled", false),
@@ -405,12 +424,7 @@ class LockScreenRepository(private val context: Context) {
             }
             else -> {
                 val defaults = defaultProfiles()
-                runCatching {
-                    LockScreenMirror.prefs(appContext)
-                        .edit()
-                        .putBoolean("migrated_ios27_circular_widgets_v1", true)
-                        .apply()
-                }
+                LockScreenMirror.markAllMigrationsComplete(appContext)
                 StoredLockState(
                     profiles = defaults,
                     activeIndex = 1,

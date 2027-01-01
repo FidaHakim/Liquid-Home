@@ -112,7 +112,7 @@ fun Ios27CircularWidget(
                     LockWidgetType.STORAGE -> {
                         val usedFrac = if (telemetry.totalStorageGb > 0) {
                             (1f - telemetry.freeStorageGb.toFloat() / telemetry.totalStorageGb.toFloat()).coerceIn(0f, 1f)
-                        } else 0.5f
+                        } else 0f
                         Quad(
                             usedFrac,
                             if (telemetry.totalStorageGb > 0) "${telemetry.freeStorageGb}" else "--",
@@ -129,7 +129,7 @@ fun Ios27CircularWidget(
                 }
                 ArcGaugeCircle(
                     diameter = diameter,
-                    progress = progress.coerceIn(0.03f, 1f),
+                    progress = if (widget == LockWidgetType.STORAGE && telemetry.totalStorageGb <= 0L) 0f else progress.coerceIn(0.03f, 1f),
                     accentColor = activeAccent,
                     centerText = centerText,
                     leftLabel = leftSub,
@@ -141,10 +141,10 @@ fun Ios27CircularWidget(
             LockWidgetType.QUICK_CAMERA,
             LockWidgetType.CALCULATOR,
             LockWidgetType.QUICK_CLOCK -> {
-                val ringProgress = when (widget) {
-                    LockWidgetType.NETWORK -> if (telemetry.isConnected) 0.78f else 0.14f
-                    LockWidgetType.QUICK_CLOCK -> ((telemetry.minute % 60) / 60f).coerceIn(0.08f, 0.96f)
-                    else -> 0.52f
+                val ringProgress: Float? = when (widget) {
+                    LockWidgetType.NETWORK -> if (telemetry.isConnected) 0.85f else 0.14f
+                    LockWidgetType.QUICK_CLOCK -> ((telemetry.minute % 60) / 60f)
+                    else -> null
                 }
                 RingIndicatorCircle(
                     diameter = diameter,
@@ -295,7 +295,7 @@ private fun ArcGaugeCircle(
 @Composable
 private fun RingIndicatorCircle(
     diameter: Dp,
-    progress: Float,
+    progress: Float?,
     icon: ImageVector,
     iconTint: Color
 ) {
@@ -311,7 +311,7 @@ private fun RingIndicatorCircle(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(2.dp)) {
-            val strokePx = 4.6.dp.toPx()
+            val strokePx = 4.2.dp.toPx()
             val inset = strokePx / 2f
             val r = (size.minDimension - strokePx) / 2f
             val cx = size.width / 2f
@@ -324,25 +324,28 @@ private fun RingIndicatorCircle(
                 center = Offset(cx, cy),
                 style = Stroke(width = strokePx)
             )
-            // Soft upper highlight segment
-            drawArc(
-                color = Color.White.copy(alpha = 0.50f),
-                startAngle = -140f,
-                sweepAngle = 120f * progress.coerceIn(0.3f, 1f),
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - strokePx, size.height - strokePx),
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
-            // Luminous top indicator capsule dot matching Screenshot 19 middle ring
-            val angleRad = Math.toRadians(-90.0)
-            val dotX = cx + (r * cos(angleRad)).toFloat()
-            val dotY = cy + (r * sin(angleRad)).toFloat()
-            drawCircle(
-                color = Color.White,
-                radius = strokePx * 0.72f,
-                center = Offset(dotX, dotY)
-            )
+            if (progress != null) {
+                val clamped = progress.coerceIn(0f, 1f)
+                val sweep = 270f * clamped
+                drawArc(
+                    color = Color.White.copy(alpha = 0.58f),
+                    startAngle = -90f,
+                    sweepAngle = sweep.coerceAtLeast(10f),
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - strokePx, size.height - strokePx),
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+                val tipAngleDeg = -90.0 + sweep
+                val angleRad = Math.toRadians(tipAngleDeg)
+                val dotX = cx + (r * cos(angleRad)).toFloat()
+                val dotY = cy + (r * sin(angleRad)).toFloat()
+                drawCircle(
+                    color = Color.White,
+                    radius = strokePx * 0.68f,
+                    center = Offset(dotX, dotY)
+                )
+            }
         }
         Icon(
             imageVector = icon,
@@ -516,7 +519,7 @@ fun ColorOsWidgetGrid2x2(
         verticalArrangement = Arrangement.spacedBy(spacing),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        listOf(row1, row2).forEach { rowItems ->
+        listOf(row1, row2).filter { it.isNotEmpty() }.forEach { rowItems ->
             Row(
                 horizontalArrangement = Arrangement.spacedBy(spacing),
                 verticalAlignment = Alignment.CenterVertically
@@ -533,6 +536,92 @@ fun ColorOsWidgetGrid2x2(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Vertical 1×4 column of frosted rounded-square glass widget tiles aligned along the right edge
+ * beside the left-split tall condensed clock (matching ColorOS 16 lock screen layout).
+ */
+@Composable
+fun ColorOsWidgetColumn1x4(
+    widgets: List<LockWidgetType>,
+    telemetry: LiveDeviceTelemetry,
+    onWidgetClick: (LockWidgetType) -> Unit,
+    modifier: Modifier = Modifier,
+    tileSize: Dp = 56.dp,
+    spacing: Dp = 9.dp,
+    darkInk: Boolean = false,
+    showFrame: Boolean = false
+) {
+    val items = widgets.distinct().take(4)
+    if (items.isEmpty()) return
+    val cornerRadius = (tileSize * 0.28f).coerceAtLeast(10.dp)
+
+    Column(
+        modifier = modifier
+            .then(
+                if (showFrame) {
+                    Modifier
+                        .clip(RoundedCornerShape(cornerRadius + 6.dp))
+                        .border(1.1.dp, Color.White.copy(alpha = 0.62f), RoundedCornerShape(cornerRadius + 6.dp))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .padding(6.dp)
+                } else Modifier
+            )
+            .testTag("coloros_widget_column_1x4"),
+        verticalArrangement = Arrangement.spacedBy(spacing),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        items.forEach { widget ->
+            SplitGridGlassTile(
+                widget = widget,
+                telemetry = telemetry,
+                tileSize = tileSize,
+                cornerRadius = cornerRadius,
+                darkInk = darkInk,
+                isCompactPreview = false,
+                onClick = { onWidgetClick(widget) }
+            )
+        }
+    }
+}
+
+/**
+ * Horizontal 1×4 row of frosted rounded-square glass widget tiles spanning cleanly underneath the
+ * morphed compact clock + date header (matching ColorOS 16 expanded notifications/music state).
+ */
+@Composable
+fun ColorOsWidgetRow1x4(
+    widgets: List<LockWidgetType>,
+    telemetry: LiveDeviceTelemetry,
+    onWidgetClick: (LockWidgetType) -> Unit,
+    modifier: Modifier = Modifier,
+    tileSize: Dp = 62.dp,
+    darkInk: Boolean = false
+) {
+    val items = widgets.distinct().take(4)
+    if (items.isEmpty()) return
+    val cornerRadius = (tileSize * 0.28f).coerceAtLeast(12.dp)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("coloros_widget_row_1x4"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items.forEach { widget ->
+            SplitGridGlassTile(
+                widget = widget,
+                telemetry = telemetry,
+                tileSize = tileSize,
+                cornerRadius = cornerRadius,
+                darkInk = darkInk,
+                isCompactPreview = false,
+                onClick = { onWidgetClick(widget) }
+            )
         }
     }
 }
@@ -584,7 +673,7 @@ private fun SplitGridGlassTile(
                     LockWidgetType.STORAGE -> Triple(
                         if (telemetry.totalStorageGb > 0) {
                             (1f - telemetry.freeStorageGb.toFloat() / telemetry.totalStorageGb.toFloat()).coerceIn(0f, 1f)
-                        } else 0.5f,
+                        } else 0f,
                         if (telemetry.totalStorageGb > 0) "${telemetry.freeStorageGb}" else "--",
                         Icons.Rounded.Storage
                     )

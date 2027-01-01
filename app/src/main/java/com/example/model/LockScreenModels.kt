@@ -1,5 +1,6 @@
 package com.example.model
 
+import android.app.NotificationManager
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
@@ -33,7 +34,8 @@ enum class ActiveSheet {
     ADD_COLLECTION,
     RAINBOW_COLOR,
     LOCK_SETUP,
-    NOTIFICATIONS
+    NOTIFICATIONS,
+    WALLPAPER_AND_DEPTH
 }
 
 enum class ClockFontStyle(val id: String, val label: String, @param:DrawableRes val unused: Int = 0) {
@@ -135,16 +137,32 @@ enum class WidgetDockPosition(val id: String, val label: String) {
     }
 }
 
-enum class FocusMode(val id: String, val label: String, val tintHex: Long) {
-    NONE("none", "Focus", 0xFFF4DCE2),
-    PERSONAL("personal", "Personal", 0xFFB5B8EA),
-    WORK("work", "Work", 0xFFAAD2F0),
-    SLEEP("sleep", "Sleep", 0xFFD2B4DE),
-    DO_NOT_DISTURB("dnd", "Do Not Disturb", 0xFFCD8AE2),
-    FITNESS("fitness", "Fitness", 0xFFA8E0D4);
+enum class FocusMode(
+    val id: String,
+    val label: String,
+    val tintHex: Long,
+    val interruptionFilter: Int
+) {
+    NONE("none", "Focus", 0xFFF4DCE2, NotificationManager.INTERRUPTION_FILTER_ALL),
+    PRIORITY("priority", "Priority Only", 0xFFB5B8EA, NotificationManager.INTERRUPTION_FILTER_PRIORITY),
+    ALARMS_ONLY("alarms", "Alarms Only", 0xFFAAD2F0, NotificationManager.INTERRUPTION_FILTER_ALARMS),
+    DO_NOT_DISTURB("dnd", "Do Not Disturb", 0xFFCD8AE2, NotificationManager.INTERRUPTION_FILTER_NONE);
 
     companion object {
-        fun fromId(id: String): FocusMode = entries.firstOrNull { it.id == id } ?: NONE
+        fun fromId(id: String): FocusMode = when (id) {
+            "none", "" -> NONE
+            "priority", "personal", "work", "fitness" -> PRIORITY
+            "alarms", "sleep" -> ALARMS_ONLY
+            "dnd" -> DO_NOT_DISTURB
+            else -> entries.firstOrNull { it.id == id } ?: NONE
+        }
+
+        fun fromInterruptionFilter(filter: Int): FocusMode = when (filter) {
+            NotificationManager.INTERRUPTION_FILTER_PRIORITY -> PRIORITY
+            NotificationManager.INTERRUPTION_FILTER_ALARMS -> ALARMS_ONLY
+            NotificationManager.INTERRUPTION_FILTER_NONE -> DO_NOT_DISTURB
+            else -> NONE
+        }
     }
 }
 
@@ -460,6 +478,16 @@ data class LockScreenProfile(
         )
 }
 
+enum class ChargingTier {
+    NONE,
+    STANDARD,
+    USB,
+    WIRELESS,
+    FAST,
+    SUPER_FAST,
+    FULL
+}
+
 @Immutable
 data class LiveDeviceTelemetry(
     val formattedTime: String = "10:39",
@@ -471,6 +499,15 @@ data class LiveDeviceTelemetry(
     val weekdayShort: String = "Thu",
     val batteryPercent: Int = 100,
     val isCharging: Boolean = false,
+    val isFullCharge: Boolean = false,
+    val pluggedSource: Int = 0,
+    val chargingWatts: Float? = null,
+    val isChargingWattsMaxRated: Boolean = false,
+    val chargingTier: ChargingTier = ChargingTier.NONE,
+    val subPercentDecimal: Int? = null,
+    val batteryTempCelsius: Float? = null,
+    val isThermalThrottled: Boolean = false,
+    val isPowerSaveMode: Boolean = false,
     val networkLabel: String = "Offline",
     val isConnected: Boolean = false,
     val isWifi: Boolean = false,
@@ -497,11 +534,15 @@ data class LockScreenUiState(
     val showOnLockScreenEnabled: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val hasNotificationAccess: Boolean = false,
+    val hasDndAccess: Boolean = false,
+    val systemFocusMode: FocusMode = FocusMode.NONE,
     val hasAccessibilityScreenOff: Boolean = false,
     val isLauncherHidden: Boolean = false,
     val isGeneratingDepth: Boolean = false,
     val isLoaded: Boolean = false,
-    val isCreatingNewProfile: Boolean = false
+    val isCreatingNewProfile: Boolean = false,
+    val showChargingOverlay: Boolean = false,
+    val chargingBurstKey: Int = 0
 ) {
     val activeProfile: LockScreenProfile
         get() = profiles.getOrElse(activeProfileIndex) { defaultProfiles().first() }
